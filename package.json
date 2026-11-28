@@ -1,0 +1,23 @@
+{
+  "name": "playwright-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Playwright: audiobooks and full-cast radio plays with voice casting, music, sound effects and a studio editor",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "migrate": "node src/migrate.js",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "express": "^4.22.3",
+    "multer": "^2.5.0",
+    "nodemailer": "^6.10.1",
+    "pg": "^8.23.1"
+  }
+}

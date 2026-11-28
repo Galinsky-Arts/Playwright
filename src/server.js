@@ -1,0 +1,68 @@
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { config } from './config.js';
+import { migrate } from './migrate.js';
+import { one } from './db.js';
+import { startWorker } from './jobs.js';
+import { loginHandler, requireAuth, isAuthed, checkSigned } from './auth.js';
+import { ensureLocal, mimeOf } from './storage.js';
+import { api } from './routes/api.js';
+import './pipeline/runner.js';
+import './pipeline/clips.js';
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '25mb' }));
+app.use(cookieParser());
+
+app.get('/healthz', (req, res) => res.json({ ok: true }));
+app.post('/api/login', loginHandler);
+app.get('/api/session', (req, res) => res.json({ authed: isAuthed(req), passwordRequired: !!config.sitePassword }));
+
+// Signed download links (used in emails).
+app.get('/dl/render/:id', async (req, res) => {
+  if (!checkSigned('render', req.params.id, req.query.exp, req.query.sig)) return res.status(403).send('This link has expired.');
+  const r = await one('SELECT r.path, p.title FROM renders r JOIN projects p ON p.id=r.project_id WHERE r.id=$1', [Number(req.params.id)]);
+  if (!r) return res.status(404).send('Not found');
+  res.download(await ensureLocal(r.path), `${(r.title || 'production').replace(/[^\w\- ]+/g, '')}.mp3`);
+});
+
+app.use(requireAuth);
+app.use('/api', api);
+
+// Audio files for the app (voice samples, clips, renders).
+app.get('/media/*', async (req, res) => {
+  if (!isAuthed(req)) return res.status(401).end();
+  try {
+    const key = req.params[0];
+    res.type(mimeOf(key)).set('Cache-Control', 'private, max-age=31536000, immutable');
+    res.sendFile(await ensureLocal(key));
+  } catch { res.status(404).end(); }
+});
+app.get('/api/renders/:id/download', async (req, res) => {
+  const r = await one('SELECT r.path, p.title FROM renders r JOIN projects p ON p.id=r.project_id WHERE r.id=$1', [Number(req.params.id)]);
+  if (!r) return res.status(404).end();
+  res.download(await ensureLocal(r.path), `${(r.title || 'production').replace(/[^\w\- ]+/g, '')}.mp3`);
+});
+
+const pub = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+app.use(express.static(pub, { index: 'index.html', maxAge: '5m' }));
+
+// On free hosting the server sleeps when idle. While work is queued, ping our
+// own public URL so a long production is not cut off part-way.
+function keepAwake() {
+  if (!config.publicUrl) return;
+  setInterval(async () => {
+    try {
+      const busy = await one(`SELECT 1 FROM jobs WHERE status IN ('queued','running') LIMIT 1`);
+      if (busy) await fetch(`${config.publicUrl}/healthz`).catch(() => {});
+    } catch { /* ignore */ }
+  }, 4 * 60 * 1000);
+}
+
+await migrate();
+startWorker();
+keepAwake();
+app.listen(config.port, () => console.log(`Playwright listening on ${config.port}`));

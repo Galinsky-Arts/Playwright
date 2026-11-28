@@ -1,0 +1,187 @@
+// Voice providers: design a voice from a description, clone from samples,
+// list stock/library voices, and speak a line with a given voice.
+import { config } from '../config.js';
+import { fetchJson, fetchBuffer } from './http.js';
+import { runFal, audioUrl } from './fal.js';
+
+export const VOICE_PROVIDERS = {
+  minimax: { label: 'MiniMax Speech', design: true, clone: true, stock: true, needs: 'MINIMAX_API_KEY' },
+  fish: { label: 'Fish Audio', design: true, clone: true, stock: true, needs: 'FISH_AUDIO_API_KEY' },
+  elevenlabs: { label: 'ElevenLabs', design: true, clone: false, stock: true, needs: 'ELEVENLABS_API_KEY' },
+  fal_elevenlabs: { label: 'ElevenLabs via fal.ai', design: true, clone: false, stock: true, needs: 'FAL_KEY' },
+};
+
+export function available(provider) {
+  if (config.fakeProviders) return true;
+  return { minimax: !!config.minimaxKey, fish: !!config.fishKey, elevenlabs: !!config.elevenKey, fal_elevenlabs: !!config.falKey }[provider] || false;
+}
+
+const MM_MODEL = process.env.MINIMAX_TTS_MODEL || 'speech-2.8-hd';
+const mmHeaders = () => ({ Authorization: `Bearer ${config.minimaxKey}`, 'Content-Type': 'application/json' });
+function mmCheck(j, label) {
+  const code = j?.base_resp?.status_code;
+  if (code && code !== 0) {
+    const e = new Error(`${label}: ${j.base_resp.status_msg} (${code})`);
+    if ([1004, 1008, 2013, 2049].includes(code)) e.permanent = true; // auth, balance, bad params
+    throw e;
+  }
+  return j;
+}
+
+const MM_EMOTIONS = new Set(['happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised', 'neutral']);
+const FAL_STOCK = ['Rachel', 'Aria', 'Roger', 'Sarah', 'Laura', 'Charlie', 'George', 'Callum', 'River', 'Liam', 'Charlotte', 'Alice', 'Matilda', 'Will', 'Jessica', 'Eric', 'Chris', 'Brian', 'Daniel', 'Lily', 'Bill'];
+
+const PREVIEW = 'I have waited long enough for this moment, and now, at last, you will hear what I have to say.';
+
+// ---------- design ----------
+// Returns { providerVoiceId, sample: Buffer, sampleExt }
+export async function design(provider, { name, description, previewText = PREVIEW }) {
+  if (provider === 'minimax') {
+    const j = mmCheck(await fetchJson(`${config.minimaxBase}/v1/voice_design`, {
+      method: 'POST', headers: mmHeaders(),
+      body: JSON.stringify({ prompt: description.slice(0, 2000), preview_text: previewText.slice(0, 200) }),
+    }, 'MiniMax voice design'), 'MiniMax voice design');
+    const voiceId = j.voice_id || j.data?.voice_id;
+    if (!voiceId) throw new Error('MiniMax voice design returned no voice_id');
+    // A designed voice is deleted after 7 days unless used in real synthesis,
+    // so speak the preview through t2a_v2 right away; that keeps it permanently.
+    const sample = await speak({ provider, provider_voice_id: voiceId }, { text: previewText });
+    return { providerVoiceId: voiceId, sample: sample.buffer, sampleExt: sample.ext };
+  }
+  if (provider === 'fish') {
+    const j = await fetchJson('https://api.fish.audio/v1/voice-design', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${config.fishKey}`, 'Content-Type': 'application/json', model: 'voice-design-1' },
+      body: JSON.stringify({ instruction: description.slice(0, 2000), reference_text: previewText, n: 1 }),
+    }, 'Fish voice design');
+    const cand = (j.candidates || j.results || j.data || [])[0] || j;
+    const b64 = cand.audio || cand.audio_base64 || cand.wav;
+    if (!b64) throw new Error('Fish voice design returned no audio');
+    const wav = Buffer.from(b64, 'base64');
+    const id = await fishCreateModel(name, description, [{ buffer: wav, filename: 'design.wav' }], previewText);
+    return { providerVoiceId: id, sample: wav, sampleExt: 'wav' };
+  }
+  if (provider === 'elevenlabs') {
+    const h = { 'xi-api-key': config.elevenKey, 'Content-Type': 'application/json' };
+    const d = await fetchJson('https://api.elevenlabs.io/v1/text-to-voice/design', {
+      method: 'POST', headers: h,
+      body: JSON.stringify({ voice_description: description.slice(0, 1000).padEnd(20, '.'), model_id: 'eleven_ttv_v3', auto_generate_text: true }),
+    }, 'ElevenLabs voice design');
+    const p = d.previews?.[0];
+    if (!p) throw new Error('ElevenLabs returned no previews');
+    const c = await fetchJson('https://api.elevenlabs.io/v1/text-to-voice', {
+      method: 'POST', headers: h,
+      body: JSON.stringify({ voice_name: name.slice(0, 100), voice_description: description.slice(0, 1000).padEnd(20, '.'), generated_voice_id: p.generated_voice_id }),
+    }, 'ElevenLabs save voice');
+    return { providerVoiceId: c.voice_id, sample: Buffer.from(p.audio_base_64, 'base64'), sampleExt: 'mp3' };
+  }
+  if (provider === 'fal_elevenlabs') {
+    const out = await runFal('fal-ai/elevenlabs/text-to-voice/design/eleven-v3', { prompt: description.slice(0, 1000) });
+    const id = out.generated_voice_id || out.voice_id || out.previews?.[0]?.generated_voice_id;
+    const url = audioUrl(out) || out.previews?.[0]?.audio?.url;
+    if (!id) throw new Error('fal voice design returned no voice id');
+    return { providerVoiceId: id, sample: url ? await fetchBuffer(url) : null, sampleExt: 'mp3' };
+  }
+  throw new Error(`unknown voice provider ${provider}`);
+}
+
+// ---------- clone from uploaded samples ----------
+export async function clone(provider, { name, description, files }) {
+  if (provider === 'fish') return fishCreateModel(name, description, files);
+  if (provider === 'minimax') {
+    const fd = new FormData();
+    fd.append('purpose', 'voice_clone');
+    fd.append('file', new Blob([files[0].buffer]), files[0].filename);
+    const up = mmCheck(await fetchJson(`${config.minimaxBase}/v1/files/upload`, { method: 'POST', headers: { Authorization: `Bearer ${config.minimaxKey}` }, body: fd }, 'MiniMax upload'), 'MiniMax upload');
+    const voiceId = `pw${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    mmCheck(await fetchJson(`${config.minimaxBase}/v1/voice_clone`, {
+      method: 'POST', headers: mmHeaders(), body: JSON.stringify({ file_id: up.file?.file_id, voice_id: voiceId }),
+    }, 'MiniMax voice clone'), 'MiniMax voice clone');
+    return voiceId;
+  }
+  throw new Error(`${provider} cloning is not supported here; use Fish Audio or MiniMax`);
+}
+
+async function fishCreateModel(name, description, files, text) {
+  const fd = new FormData();
+  fd.append('type', 'tts'); fd.append('title', name.slice(0, 100)); fd.append('train_mode', 'fast');
+  fd.append('visibility', 'private'); fd.append('description', description.slice(0, 1000));
+  for (const f of files) fd.append('voices', new Blob([f.buffer]), f.filename);
+  if (text) fd.append('texts', text);
+  const j = await fetchJson('https://api.fish.audio/model', { method: 'POST', headers: { Authorization: `Bearer ${config.fishKey}` }, body: fd }, 'Fish create model');
+  return j._id || j.id;
+}
+
+// ---------- stock / library voices ----------
+export async function listStock(provider, query = '') {
+  if (provider === 'minimax') {
+    const j = mmCheck(await fetchJson(`${config.minimaxBase}/v1/get_voice`, { method: 'POST', headers: mmHeaders(), body: JSON.stringify({ voice_type: 'all' }) }, 'MiniMax voices'), 'MiniMax voices');
+    const all = [...(j.system_voice || []), ...(j.voice_generation || []), ...(j.voice_cloning || [])];
+    return all.map((v) => ({ id: v.voice_id, name: v.voice_name || v.voice_id, description: [].concat(v.description || []).join(' ') }))
+      .filter((v) => !query || `${v.name} ${v.description}`.toLowerCase().includes(query.toLowerCase()));
+  }
+  if (provider === 'fish') {
+    const u = new URL('https://api.fish.audio/model');
+    u.searchParams.set('page_size', '30'); u.searchParams.set('sort_by', 'task_count');
+    if (query) u.searchParams.set('title', query);
+    const j = await fetchJson(u, { headers: { Authorization: `Bearer ${config.fishKey}` } }, 'Fish models');
+    return (j.items || []).map((m) => ({ id: m._id, name: m.title, description: m.description || '', sample: m.samples?.[0]?.audio }));
+  }
+  if (provider === 'elevenlabs') {
+    const j = await fetchJson('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': config.elevenKey } }, 'ElevenLabs voices');
+    return (j.voices || []).map((v) => ({ id: v.voice_id, name: v.name, description: v.description || Object.values(v.labels || {}).join(', '), sample: v.preview_url }));
+  }
+  if (provider === 'fal_elevenlabs') return FAL_STOCK.map((n) => ({ id: n, name: n, description: 'ElevenLabs preset voice' }));
+  return [];
+}
+
+// ---------- speak ----------
+// voice: { provider, provider_voice_id, settings }
+// line: { text, direction, emotion, params: { speed, pitch, volume } }
+export async function speak(voice, line) {
+  const s = { ...(voice.settings || {}), ...(line.params || {}) };
+  const text = line.text;
+  if (voice.provider === 'minimax') {
+    const body = (withEmotion) => JSON.stringify({
+      model: MM_MODEL, text, stream: false, output_format: 'hex',
+      voice_setting: {
+        voice_id: voice.provider_voice_id, speed: clamp(s.speed ?? 1, 0.5, 2), vol: clamp(s.volume ?? 1, 0.1, 10), pitch: Math.round(clamp(s.pitch ?? 0, -12, 12)),
+        ...(withEmotion && MM_EMOTIONS.has(line.emotion) && line.emotion !== 'neutral' ? { emotion: line.emotion } : {}),
+      },
+      audio_setting: { sample_rate: 44100, bitrate: 128000, format: 'mp3', channel: 1 },
+    });
+    let j;
+    try { j = mmCheck(await fetchJson(`${config.minimaxBase}/v1/t2a_v2`, { method: 'POST', headers: mmHeaders(), body: body(true) }, 'MiniMax TTS'), 'MiniMax TTS'); }
+    catch (e) {
+      if (!/emotion/i.test(e.message)) throw e;
+      j = mmCheck(await fetchJson(`${config.minimaxBase}/v1/t2a_v2`, { method: 'POST', headers: mmHeaders(), body: body(false) }, 'MiniMax TTS'), 'MiniMax TTS');
+    }
+    if (!j.data?.audio) throw new Error('MiniMax TTS returned no audio');
+    return { buffer: Buffer.from(j.data.audio, 'hex'), ext: 'mp3' };
+  }
+  if (voice.provider === 'fish') {
+    const tagged = line.direction ? `[${line.direction}] ${text}` : text;
+    const buf = await fetchBuffer('https://api.fish.audio/v1/tts', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${config.fishKey}`, 'Content-Type': 'application/json', model: process.env.FISH_TTS_MODEL || 's2-pro' },
+      body: JSON.stringify({ text: tagged, reference_id: voice.provider_voice_id, format: 'mp3', prosody: { speed: clamp(s.speed ?? 1, 0.5, 2) } }),
+    }, 'Fish TTS');
+    return { buffer: buf, ext: 'mp3' };
+  }
+  if (voice.provider === 'elevenlabs') {
+    const tagged = line.direction ? `[${line.direction}] ${text}` : text;
+    const buf = await fetchBuffer(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice.provider_voice_id)}?output_format=mp3_44100_128`, {
+      method: 'POST', headers: { 'xi-api-key': config.elevenKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: tagged, model_id: process.env.ELEVENLABS_TTS_MODEL || 'eleven_v3' }),
+    }, 'ElevenLabs TTS');
+    return { buffer: buf, ext: 'mp3' };
+  }
+  if (voice.provider === 'fal_elevenlabs') {
+    const tagged = line.direction ? `[${line.direction}] ${text}` : text;
+    const out = await runFal(process.env.FAL_TTS_MODEL || 'fal-ai/elevenlabs/tts/eleven-v3', { text: tagged, voice: voice.provider_voice_id });
+    return { buffer: await fetchBuffer(audioUrl(out)), ext: 'mp3' };
+  }
+  throw new Error(`unknown voice provider ${voice.provider}`);
+}
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, Number(v)));

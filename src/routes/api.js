@@ -1,0 +1,304 @@
+import express from 'express';
+import multer from 'multer';
+import { q, one, many, log } from '../db.js';
+import { config, providerStatus } from '../config.js';
+import { enqueue, register } from '../jobs.js';
+import { initSteps, advance, approve, rerunFrom } from '../pipeline/runner.js';
+import { STEP_DEFS, stepsFor, defaultSettings } from '../pipeline/steps.js';
+import { regenerate } from '../pipeline/clips.js';
+import { layout } from '../pipeline/layout.js';
+import { mixProject } from '../pipeline/mix.js';
+import { deliver } from '../pipeline/deliver.js';
+import { peaks } from '../audio.js';
+import * as gen from '../providers/gen.js';
+import { VOICE_PROVIDERS, available as voiceAvailable } from '../providers/voices.js';
+import { MUSIC_PROVIDERS, SFX_PROVIDERS, musicAvailable } from '../providers/soundscape.js';
+import { save as saveBlob } from '../storage.js';
+import { searchAll, fetchText } from '../sources.js';
+
+export const api = express.Router();
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 10 } });
+const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
+  console.error(req.method, req.path, e);
+  res.status(e.status || 500).json({ error: e.message });
+});
+const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
+const id = (req, k = 'id') => { const n = Number(req.params[k]); if (!Number.isInteger(n)) throw bad('bad id'); return n; };
+
+// ------------------------------------------------------------ meta
+api.get('/meta', wrap(async (req, res) => {
+  res.json({
+    providers: providerStatus(),
+    voiceProviders: Object.entries(VOICE_PROVIDERS).map(([k, v]) => ({ key: k, ...v, available: voiceAvailable(k) })),
+    musicProviders: Object.entries(MUSIC_PROVIDERS).map(([k, v]) => ({ key: k, ...v, available: musicAvailable(k) })),
+    sfxProviders: Object.entries(SFX_PROVIDERS).map(([k, v]) => ({ key: k, ...v, available: musicAvailable(k) })),
+    steps: Object.fromEntries(Object.entries(STEP_DEFS).map(([k, v]) => [k, { label: v.label, help: v.help }])),
+    stepOrder: { radio_play: stepsFor('radio_play'), audiobook: stepsFor('audiobook') },
+    defaults: { radio_play: defaultSettings('radio_play'), audiobook: defaultSettings('audiobook') },
+  });
+}));
+
+// ------------------------------------------------------------ projects
+api.get('/projects', wrap(async (req, res) => {
+  res.json(await many(`SELECT p.id, p.title, p.kind, p.status, p.updated_at, p.created_at,
+      (SELECT key FROM steps s WHERE s.project_id=p.id AND s.status NOT IN ('done','skipped') ORDER BY ord LIMIT 1) AS current_step,
+      (SELECT duration_ms FROM renders r WHERE r.project_id=p.id ORDER BY id DESC LIMIT 1) AS duration_ms
+    FROM projects p ORDER BY updated_at DESC LIMIT 200`));
+}));
+
+api.post('/projects', wrap(async (req, res) => {
+  const { kind, prompt = '', title = '', modes = {}, settings = {}, sourceText, start = true } = req.body || {};
+  if (!['audiobook', 'radio_play'].includes(kind)) throw bad('kind must be audiobook or radio_play');
+  if (!prompt.trim() && !sourceText) throw bad('Describe what to make, or paste the text.');
+  const s = { ...defaultSettings(kind), ...settings };
+  const p = await one(`INSERT INTO projects (kind, prompt, title, settings, source) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+    [kind, prompt, title || 'Untitled', s, sourceText ? { origin: 'pasted', text: sourceText } : {}]);
+  await initSteps(p.id, kind, modes);
+  await log(p.id, `Project created (${kind === 'audiobook' ? 'audiobook' : 'radio play'}).`);
+  if (start) await advance(p.id);
+  res.json({ id: p.id });
+}));
+
+api.get('/projects/:id', wrap(async (req, res) => {
+  const pid = id(req);
+  const p = await one('SELECT * FROM projects WHERE id=$1', [pid]);
+  if (!p) return res.status(404).json({ error: 'not found' });
+  const sourceLen = p.source?.text?.length || 0;
+  p.source = { ...p.source, text: undefined, preview: p.source?.text?.slice(0, 4000), length: sourceLen };
+  if (p.research?.raw) p.research.raw = p.research.raw.slice(0, 20000);
+  const [steps, cast, counts, events, renders] = await Promise.all([
+    many('SELECT * FROM steps WHERE project_id=$1 ORDER BY ord', [pid]),
+    many(`SELECT c.*, v.name AS voice_name, v.provider AS voice_provider, v.sample_path AS voice_sample,
+            (SELECT count(*)::int FROM clips k WHERE k.project_id=$1 AND k.character_id=c.id) AS lines
+          FROM project_cast pc JOIN characters c ON c.id=pc.character_id LEFT JOIN voices v ON v.id=c.voice_id
+          WHERE pc.project_id=$1 ORDER BY lines DESC`, [pid]),
+    many(`SELECT track, status, count(*)::int AS n FROM clips WHERE project_id=$1 GROUP BY 1,2`, [pid]),
+    many('SELECT * FROM events WHERE project_id=$1 ORDER BY id DESC LIMIT 80', [pid]),
+    many('SELECT id, duration_ms, bytes, emailed_to, created_at FROM renders WHERE project_id=$1 ORDER BY id DESC', [pid]),
+  ]);
+  res.json({ project: p, steps, cast, counts, events, renders });
+}));
+
+api.patch('/projects/:id', wrap(async (req, res) => {
+  const pid = id(req);
+  const { title, settings, brief, research, prompt } = req.body || {};
+  if (title != null) await q('UPDATE projects SET title=$2 WHERE id=$1', [pid, title]);
+  if (prompt != null) await q('UPDATE projects SET prompt=$2 WHERE id=$1', [pid, prompt]);
+  if (settings) await q('UPDATE projects SET settings = settings || $2 WHERE id=$1', [pid, settings]);
+  if (brief) await q(`UPDATE projects SET plan = jsonb_set(plan, '{brief}', COALESCE(plan->'brief','{}') || $2) WHERE id=$1`, [pid, brief]);
+  if (research) await q('UPDATE projects SET research = research || $2 WHERE id=$1', [pid, research]);
+  await q('UPDATE projects SET updated_at=now() WHERE id=$1', [pid]);
+  res.json({ ok: true });
+}));
+
+api.delete('/projects/:id', wrap(async (req, res) => {
+  const pid = id(req);
+  await q(`DELETE FROM blobs WHERE key LIKE $1`, [`projects/${pid}/%`]);
+  await q('DELETE FROM projects WHERE id=$1', [pid]);
+  res.json({ ok: true });
+}));
+
+api.post('/projects/:id/:action(start|pause|resume)', wrap(async (req, res) => {
+  const pid = id(req);
+  if (req.params.action === 'pause') await q(`UPDATE projects SET status='paused' WHERE id=$1`, [pid]);
+  else {
+    await q(`UPDATE projects SET status='running' WHERE id=$1`, [pid]);
+    // Resume interrupted fan-out steps by re-queuing their unfinished clips.
+    const running = await many(`SELECT key FROM steps WHERE project_id=$1 AND status IN ('running','queued','failed')`, [pid]);
+    for (const s of running) await q(`UPDATE steps SET status='pending' WHERE project_id=$1 AND key=$2`, [pid, s.key]);
+    await advance(pid);
+  }
+  res.json({ ok: true });
+}));
+
+api.patch('/projects/:id/steps/:key', wrap(async (req, res) => {
+  const { mode } = req.body || {};
+  if (!['auto', 'manual'].includes(mode)) throw bad('mode must be auto or manual');
+  await q('UPDATE steps SET mode=$3 WHERE project_id=$1 AND key=$2', [id(req), req.params.key, mode]);
+  res.json({ ok: true });
+}));
+api.post('/projects/:id/steps/:key/approve', wrap(async (req, res) => { await approve(id(req), req.params.key); res.json({ ok: true }); }));
+api.post('/projects/:id/steps/:key/rerun', wrap(async (req, res) => { await rerunFrom(id(req), req.params.key); res.json({ ok: true }); }));
+api.post('/projects/:id/steps/:key/skip', wrap(async (req, res) => {
+  const pid = id(req);
+  await q(`UPDATE steps SET status='skipped', message='Skipped' WHERE project_id=$1 AND key=$2`, [pid, req.params.key]);
+  await advance(pid); res.json({ ok: true });
+}));
+
+// ------------------------------------------------------------ source text
+api.post('/projects/:id/source/search', wrap(async (req, res) => res.json(await searchAll(String(req.body?.query || '')))));
+api.post('/projects/:id/source/select', wrap(async (req, res) => {
+  const pid = id(req); const c = req.body?.candidate;
+  if (!c?.origin) throw bad('candidate required');
+  const text = await fetchText(c);
+  await q('UPDATE projects SET source=$2 WHERE id=$1', [pid, { ...c, text }]);
+  res.json({ ok: true, length: text.length });
+}));
+api.post('/projects/:id/source/text', upload.single('file'), wrap(async (req, res) => {
+  const pid = id(req);
+  const text = req.file ? req.file.buffer.toString('utf8') : String(req.body?.text || '');
+  if (text.length < 50) throw bad('That text is too short.');
+  await q('UPDATE projects SET source=$2 WHERE id=$1', [pid, { origin: req.file ? 'upload' : 'pasted', title: req.file?.originalname, text }]);
+  res.json({ ok: true, length: text.length });
+}));
+api.get('/projects/:id/source/text', wrap(async (req, res) => {
+  const p = await one(`SELECT source->>'text' AS text FROM projects WHERE id=$1`, [id(req)]);
+  res.type('text/plain').send(p?.text || '');
+}));
+
+// ------------------------------------------------------------ clips (the studio)
+api.get('/projects/:id/clips', wrap(async (req, res) => {
+  res.json(await many(`SELECT k.*, c.name AS character_name FROM clips k LEFT JOIN characters c ON c.id=k.character_id
+                       WHERE k.project_id=$1 ORDER BY k.seq`, [id(req)]));
+}));
+
+const CLIP_FIELDS = ['text', 'direction', 'emotion', 'character_id', 'start_ms', 'locked', 'gain_db', 'fade_in_ms', 'fade_out_ms'];
+api.patch('/clips/:id', wrap(async (req, res) => {
+  const cid = id(req); const b = req.body || {};
+  const sets = []; const vals = [cid];
+  for (const f of CLIP_FIELDS) if (f in b) { vals.push(b[f]); sets.push(`${f}=$${vals.length}`); }
+  if (b.params) { vals.push(b.params); sets.push(`params = params || $${vals.length}`); }
+  if (!sets.length) throw bad('nothing to change');
+  const c = await one(`UPDATE clips SET ${sets.join(', ')}, updated_at=now() WHERE id=$1 RETURNING project_id`, vals);
+  if ('start_ms' in b || 'text' in b || b.relayout) await layout(c.project_id);
+  if (b.regenerate) await regenerate(cid);
+  res.json({ ok: true });
+}));
+api.post('/clips/:id/regenerate', wrap(async (req, res) => { await regenerate(id(req)); res.json({ ok: true }); }));
+api.post('/clips/:id/takes/:i/restore', wrap(async (req, res) => {
+  const cid = id(req); const i = Number(req.params.i);
+  const c = await one('SELECT * FROM clips WHERE id=$1', [cid]);
+  const t = c?.takes?.[i]; if (!t) throw bad('no such take');
+  const takes = [...c.takes]; takes[i] = { audio_path: c.audio_path, duration_ms: c.duration_ms, at: new Date() };
+  await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, takes=$4, status='ready' WHERE id=$1`, [cid, t.audio_path, t.duration_ms, JSON.stringify(takes)]);
+  await layout(c.project_id);
+  res.json({ ok: true });
+}));
+api.post('/projects/:id/clips', wrap(async (req, res) => {
+  const pid = id(req); const b = req.body || {};
+  const after = Number(b.after_seq ?? 1e9);
+  await q('UPDATE clips SET seq = seq + 1 WHERE project_id=$1 AND seq > $2', [pid, after]);
+  const prev = await one('SELECT scene, scene_title FROM clips WHERE project_id=$1 AND seq <= $2 ORDER BY seq DESC LIMIT 1', [pid, after]);
+  const track = ['voice', 'sfx', 'music'].includes(b.track) ? b.track : 'voice';
+  const kind = track === 'voice' ? 'line' : track === 'music' ? 'music' : (b.kind === 'ambience' ? 'ambience' : 'sfx');
+  const c = await one(`INSERT INTO clips (project_id, seq, scene, scene_title, track, kind, text, direction, emotion, character_id, params)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+    [pid, Math.min(after + 1, 1e9), prev?.scene || 0, prev?.scene_title || '', track, kind, b.text || '', b.direction || '', b.emotion || null, b.character_id || null, b.params || {}]);
+  await layout(pid);
+  if (b.text) await regenerate(c.id);
+  res.json({ id: c.id });
+}));
+api.delete('/clips/:id', wrap(async (req, res) => {
+  const c = await one('DELETE FROM clips WHERE id=$1 RETURNING project_id', [id(req)]);
+  if (c) await layout(c.project_id);
+  res.json({ ok: true });
+}));
+api.get('/clips/:id/peaks', wrap(async (req, res) => {
+  const c = await one('SELECT audio_path FROM clips WHERE id=$1', [id(req)]);
+  if (!c?.audio_path) return res.json([]);
+  res.set('Cache-Control', 'private, max-age=86400').json(await peaks(c.audio_path));
+}));
+api.post('/projects/:id/relayout', wrap(async (req, res) => { res.json({ length_ms: await layout(id(req)) }); }));
+
+// Export from the studio: re-mix, and optionally email.
+api.post('/projects/:id/export', wrap(async (req, res) => {
+  const pid = id(req);
+  await enqueue('export', { projectId: pid, email: req.body?.email ?? null, maxAttempts: 1 }, { projectId: pid });
+  await log(pid, 'Export queued.');
+  res.json({ ok: true });
+}));
+register('export', async ({ projectId, email }) => {
+  await layout(projectId);
+  const r = await mixProject(projectId);
+  await log(projectId, `Exported ${(r.bytes / 1e6).toFixed(1)} MB.`);
+  if (email) {
+    const p = await one('SELECT * FROM projects WHERE id=$1', [projectId]);
+    const d = await deliver(p, email);
+    await log(projectId, d.message);
+  }
+});
+
+// ------------------------------------------------------------ voices
+api.get('/voices', wrap(async (req, res) => {
+  res.json(await many(`SELECT v.*, (SELECT array_agg(c.name || CASE WHEN c.work <> '' THEN ' (' || c.work || ')' ELSE '' END) FROM characters c WHERE c.voice_id=v.id) AS used_by
+                       FROM voices v ORDER BY updated_at DESC`));
+}));
+api.get('/voices/stock', wrap(async (req, res) => res.json(await gen.listStock(String(req.query.provider), String(req.query.q || '')))));
+
+api.post('/voices/design', wrap(async (req, res) => {
+  const { provider, name, description, previewText, tags = [] } = req.body || {};
+  if (!provider || !name || !description) throw bad('provider, name and description are required');
+  const d = await gen.designVoice(provider, { name, description, previewText });
+  const sample = d.sample ? await saveBlob('voices', d.sampleExt || 'mp3', d.sample) : null;
+  const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, sample_path, origin, tags) VALUES ($1,$2,$3,$4,$5,'designed',$6) RETURNING *`,
+    [name, provider, d.providerVoiceId, description, sample, tags]);
+  res.json(v);
+}));
+api.post('/voices/clone', upload.array('files', 10), wrap(async (req, res) => {
+  const { provider, name, description = '' } = req.body || {};
+  if (!req.files?.length) throw bad('Upload at least one audio sample.');
+  const files = req.files.map((f) => ({ buffer: f.buffer, filename: f.originalname }));
+  const pvid = await gen.cloneVoice(provider, { name, description, files });
+  const sample = await saveBlob('voices', (req.files[0].originalname.split('.').pop() || 'mp3').toLowerCase(), req.files[0].buffer);
+  const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, sample_path, origin) VALUES ($1,$2,$3,$4,$5,'cloned') RETURNING *`,
+    [name, provider, pvid, description, sample]);
+  res.json(v);
+}));
+api.post('/voices/import', wrap(async (req, res) => {
+  const { provider, provider_voice_id, name, description = '' } = req.body || {};
+  if (!provider || !provider_voice_id) throw bad('provider and provider_voice_id are required');
+  res.json(await one(`INSERT INTO voices (name, provider, provider_voice_id, description, origin) VALUES ($1,$2,$3,$4,'library') RETURNING *`,
+    [name || provider_voice_id, provider, provider_voice_id, description]));
+}));
+api.post('/voices/:id/preview', wrap(async (req, res) => {
+  const v = await one('SELECT * FROM voices WHERE id=$1', [id(req)]);
+  const text = String(req.body?.text || 'Good evening, ladies and gentlemen. Tonight, a tale of courage and betrayal.');
+  const out = await gen.speak(v, { text, direction: req.body?.direction, emotion: req.body?.emotion, params: req.body?.params });
+  const p = await saveBlob('voices', out.ext, out.buffer);
+  await q('UPDATE voices SET sample_path=$2, updated_at=now() WHERE id=$1', [v.id, p]);
+  res.json({ sample_path: p });
+}));
+api.patch('/voices/:id', wrap(async (req, res) => {
+  const { name, description, settings, tags } = req.body || {};
+  await q(`UPDATE voices SET name=COALESCE($2,name), description=COALESCE($3,description), settings=COALESCE($4,settings), tags=COALESCE($5,tags), updated_at=now() WHERE id=$1`,
+    [id(req), name, description, settings, tags]);
+  res.json({ ok: true });
+}));
+api.delete('/voices/:id', wrap(async (req, res) => { await q('DELETE FROM voices WHERE id=$1', [id(req)]); res.json({ ok: true }); }));
+
+// ------------------------------------------------------------ character bank
+api.get('/characters', wrap(async (req, res) => {
+  res.json(await many(`SELECT c.*, v.name AS voice_name, v.provider AS voice_provider, v.sample_path AS voice_sample
+                       FROM characters c LEFT JOIN voices v ON v.id=c.voice_id ORDER BY lower(c.work), lower(c.name)`));
+}));
+api.post('/characters', wrap(async (req, res) => {
+  const { name, work = '', description = '', voice_brief = '', voice_id = null } = req.body || {};
+  if (!name) throw bad('name required');
+  res.json(await one(`INSERT INTO characters (name, work, description, voice_brief, voice_id) VALUES ($1,$2,$3,$4,$5) RETURNING *`, [name, work, description, voice_brief, voice_id]));
+}));
+api.patch('/characters/:id', wrap(async (req, res) => {
+  const cid = id(req); const b = req.body || {};
+  await q(`UPDATE characters SET name=COALESCE($2,name), work=COALESCE($3,work), description=COALESCE($4,description),
+           voice_brief=COALESCE($5,voice_brief), voice_id=CASE WHEN $6::boolean THEN $7::bigint ELSE voice_id END,
+           performance=COALESCE($8,performance), updated_at=now() WHERE id=$1`,
+    [cid, b.name, b.work, b.description, b.voice_brief, 'voice_id' in b, b.voice_id ?? null, b.performance]);
+  // A new voice means that character's lines need re-recording.
+  if ('voice_id' in b && b.rerecord) {
+    const rows = await many(`SELECT id FROM clips WHERE character_id=$1 AND ($2::bigint IS NULL OR project_id=$2)`, [cid, b.project_id ?? null]);
+    for (const r of rows) await regenerate(r.id);
+  }
+  res.json({ ok: true });
+}));
+api.post('/characters/:id/design', wrap(async (req, res) => {
+  const ch = await one('SELECT * FROM characters WHERE id=$1', [id(req)]);
+  const provider = req.body?.provider || 'minimax';
+  const description = req.body?.description || ch.voice_brief || ch.description;
+  if (!description) throw bad('Give this character a voice description first.');
+  const d = await gen.designVoice(provider, { name: `${ch.name}${ch.work ? ` (${ch.work})` : ''}`, description, previewText: req.body?.previewText });
+  const sample = d.sample ? await saveBlob('voices', d.sampleExt || 'mp3', d.sample) : null;
+  const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, sample_path, origin) VALUES ($1,$2,$3,$4,$5,'designed') RETURNING *`,
+    [`${ch.name}${ch.work ? ` — ${ch.work}` : ''}`, provider, d.providerVoiceId, description, sample]);
+  await q('UPDATE characters SET voice_id=$2, voice_brief=$3, updated_at=now() WHERE id=$1', [ch.id, v.id, description]);
+  res.json(v);
+}));
+api.delete('/characters/:id', wrap(async (req, res) => { await q('DELETE FROM characters WHERE id=$1', [id(req)]); res.json({ ok: true }); }));

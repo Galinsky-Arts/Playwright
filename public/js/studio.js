@@ -1,0 +1,285 @@
+// The studio: a simple multitrack editor. Click a clip to edit or re-record it,
+// drag it to move it, play from anywhere, and export the final mix.
+import { api, esc, toast, fmtTime, media, act } from './lib.js';
+
+const TRACKS = [
+  { key: 'voice', label: 'Voices', h: 64 },
+  { key: 'sfx', label: 'Sound effects', h: 46 },
+  { key: 'music', label: 'Music', h: 46 },
+];
+const EMOTIONS = ['', 'neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'];
+const DEF_GAIN = (c) => (c.track === 'voice' ? 0 : c.track === 'sfx' ? (c.kind === 'ambience' ? -17 : -4) : c.params?.role === 'bed' ? -13 : c.params?.role === 'theme' ? 0 : -2);
+const est = (c) => c.duration_ms || (c.track === 'voice' ? Math.max(800, c.text.split(/\s+/).length * 380) : (c.params?.seconds || 4) * 1000);
+const span = (c) => (c.params?.loop && c.params?.target_ms ? c.params.target_ms : est(c));
+const hue = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
+const color = (c) => (c.track === 'voice' ? `hsl(${hue(c.character_name || 'x')} 45% 38%)` : c.track === 'sfx' ? 'hsl(200 35% 32%)' : 'hsl(280 30% 34%)');
+
+export async function renderStudio(root, projectId) {
+  const [{ project, cast }, initialClips] = await Promise.all([api(`/projects/${projectId}`), api(`/projects/${projectId}/clips`)]);
+  let clips = initialClips;
+  let pxPerSec = Number(localStorage.getItem('pw.zoom') || 16);
+  let selected = null;
+  let playhead = 0;
+
+  root.innerHTML = `<div class="studio">
+    <div class="studio-bar">
+      <a class="btn sm" href="#/project/${projectId}">← ${esc(project.title)}</a>
+      <button id="play" class="primary">▶ Play</button>
+      <span class="time" id="time">0:00</span>
+      <span class="muted small">Zoom</span><input type="range" id="zoom" min="2" max="120" value="${pxPerSec}" style="width:120px">
+      <span class="grow"></span>
+      <span class="small muted" id="status"></span>
+      <button id="exp">Export mix</button>
+      <button id="expmail" class="primary">Export &amp; email</button>
+    </div>
+    <div class="studio-body">
+      <div class="tl-wrap">
+        <div class="timeline" id="tl"><div class="tl-inner" id="inner"></div></div>
+        <div></div>
+        <div class="script-pane" id="script"></div>
+      </div>
+      <div class="inspector" id="insp"><p class="muted small">Click any clip on the timeline or any line in the script to edit it. Re-record a line with new wording or direction, swap a sound effect, or drag clips to move them.</p>
+        <p class="muted small">Space bar plays and pauses. Click the ruler to move the playhead.</p></div>
+    </div></div>`;
+  const $ = (s) => root.querySelector(s);
+  const tl = $('#tl'), inner = $('#inner');
+
+  // ------------------------------------------------------------ playback
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const buffers = new Map();
+  let playing = null; // { t0, from, sources, scheduled:Set, timer }
+  const loadBuf = (c) => {
+    const k = c.audio_path;
+    if (!buffers.has(k)) buffers.set(k, fetch(media(k)).then((r) => r.arrayBuffer()).then((b) => ctx.decodeAudioData(b)).catch(() => null));
+    return buffers.get(k);
+  };
+  const pos = () => (playing ? playing.from + (ctx.currentTime - playing.t0) * 1000 : playhead);
+  async function schedule(untilMs) {
+    const p = playing; if (!p) return;
+    const want = clips.filter((c) => c.status === 'ready' && c.audio_path && c.start_ms != null && !p.scheduled.has(c.id) && c.start_ms < untilMs && c.start_ms + span(c) > p.from);
+    for (const c of want) p.scheduled.add(c.id);
+    await Promise.all(want.map(async (c) => {
+      const buf = await loadBuf(c); if (!buf || playing !== p) return;
+      const src = ctx.createBufferSource(); src.buffer = buf;
+      const g = ctx.createGain(); g.gain.value = 10 ** ((DEF_GAIN(c) + (c.gain_db || 0)) / 20);
+      src.connect(g).connect(ctx.destination);
+      let when = p.t0 + (c.start_ms - p.from) / 1000, offset = 0;
+      const total = span(c) / 1000;
+      if (c.params?.loop && c.params?.target_ms > buf.duration * 1000) src.loop = true;
+      if (when < ctx.currentTime) { offset = ctx.currentTime - when; when = ctx.currentTime; }
+      if (offset >= total) return;
+      src.start(when, src.loop ? offset % buf.duration : offset);
+      src.stop(when + (total - offset));
+      p.sources.push(src);
+    }));
+  }
+  async function play() {
+    if (ctx.state === 'suspended') await ctx.resume();
+    playing = { t0: ctx.currentTime + 0.25, from: playhead, sources: [], scheduled: new Set() };
+    $('#play').textContent = '❚❚ Pause';
+    await schedule(playhead + 20000);
+    playing.timer = setInterval(() => { schedule(pos() + 20000); tick(); }, 500);
+  }
+  function stop() {
+    if (!playing) return;
+    playhead = pos();
+    clearInterval(playing.timer);
+    playing.sources.forEach((s) => { try { s.stop(); } catch { /* already stopped */ } });
+    playing = null;
+    $('#play').textContent = '▶ Play';
+    tick();
+  }
+  const seek = (ms) => { const was = !!playing; stop(); playhead = Math.max(0, ms); tick(); if (was) play(); };
+  function tick() {
+    const ms = pos();
+    $('#time').textContent = fmtTime(ms);
+    const ph = inner.querySelector('.playhead'); if (ph) ph.style.left = `${(ms / 1000) * pxPerSec}px`;
+    if (playing) {
+      const x = (ms / 1000) * pxPerSec;
+      if (x > tl.scrollLeft + tl.clientWidth - 60) tl.scrollLeft = x - 60;
+      if (ms > totalMs() + 1000) stop();
+    }
+  }
+  const totalMs = () => Math.max(10000, ...clips.map((c) => (c.start_ms || 0) + span(c)));
+  $('#play').onclick = () => (playing ? stop() : play());
+  const onKey = (e) => { if (e.code === 'Space' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) { e.preventDefault(); playing ? stop() : play(); } };
+  document.addEventListener('keydown', onKey);
+
+  // ------------------------------------------------------------ timeline
+  function drawTimeline() {
+    const W = (totalMs() / 1000 + 30) * pxPerSec;
+    const stepSec = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * pxPerSec >= 70) || 900;
+    let ruler = '';
+    for (let s = 0; s * pxPerSec < W; s += stepSec) ruler += `<span style="left:${s * pxPerSec}px">${fmtTime(s * 1000)}</span>`;
+    let html = `<div class="ruler" id="ruler" style="width:${W}px">${ruler}</div>`;
+    for (const t of TRACKS) {
+      html += `<div class="track" style="height:${t.h + 22}px;width:${W}px"><div class="track-label"><b>${t.label}</b></div>`;
+      for (const c of clips.filter((x) => x.track === t.key && x.start_ms != null)) {
+        const w = Math.max(4, (span(c) / 1000) * pxPerSec);
+        const label = c.track === 'voice' ? `${c.character_name || ''}: ${c.text}` : c.text;
+        html += `<div class="clip ${c.status} ${c.locked ? 'locked' : ''} ${selected === c.id ? 'sel' : ''}" data-id="${c.id}" title="${esc(label.slice(0, 300))}"
+          style="left:${(c.start_ms / 1000) * pxPerSec}px;width:${w}px;height:${t.h}px;background:${color(c)}">
+          ${c.audio_path && w > 24 ? `<canvas data-peaks="${c.id}"></canvas>` : ''}<div class="lbl">${esc(label.slice(0, 120))}</div></div>`;
+      }
+      html += '</div>';
+    }
+    html += `<div class="playhead" style="left:${(pos() / 1000) * pxPerSec}px"></div>`;
+    inner.innerHTML = html;
+    inner.style.width = `${W}px`;
+    observePeaks();
+    $('#ruler').onclick = (e) => seek(((e.clientX - $('#ruler').getBoundingClientRect().left) / pxPerSec) * 1000);
+  }
+
+  // Waveforms, drawn lazily for clips that scroll into view.
+  const peakCache = new Map();
+  const io = new IntersectionObserver((entries) => entries.forEach(async (en) => {
+    if (!en.isIntersecting) return;
+    const cv = en.target; io.unobserve(cv);
+    const c = clips.find((x) => String(x.id) === cv.dataset.peaks); if (!c) return;
+    const key = `${c.id}:${c.audio_path}`;
+    if (!peakCache.has(key)) peakCache.set(key, api(`/clips/${c.id}/peaks`).catch(() => []));
+    const pk = await peakCache.get(key);
+    const r = cv.getBoundingClientRect(); cv.width = r.width; cv.height = r.height;
+    const g = cv.getContext('2d'); g.fillStyle = '#fff';
+    const n = pk.length; if (!n) return;
+    const srcW = c.duration_ms ? (c.duration_ms / span(c)) * cv.width : cv.width;
+    for (let x = 0; x < cv.width; x++) {
+      const v = pk[Math.floor(((x % srcW) / srcW) * n)] || 0;
+      const h = v * cv.height * 0.9; g.fillRect(x, (cv.height - h) / 2, 1, h);
+    }
+  }), { root: tl });
+  const observePeaks = () => inner.querySelectorAll('canvas[data-peaks]').forEach((c) => io.observe(c));
+
+  // Select and drag clips.
+  inner.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest('.clip'); if (!el) return;
+    const c = clips.find((x) => String(x.id) === el.dataset.id);
+    const x0 = e.clientX, left0 = parseFloat(el.style.left); let moved = false;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev) => { const dx = ev.clientX - x0; if (Math.abs(dx) > 3) moved = true; if (moved) el.style.left = `${Math.max(0, left0 + dx)}px`; };
+    const up = async () => {
+      el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up);
+      if (!moved) return select(c.id, true);
+      const start = Math.round((parseFloat(el.style.left) / pxPerSec) * 1000);
+      await act(null, () => api(`/clips/${c.id}`, { method: 'PATCH', body: { start_ms: start, locked: true } }));
+      await reloadClips(); select(c.id);
+    };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up);
+  });
+
+  $('#zoom').oninput = (e) => {
+    const centerMs = ((tl.scrollLeft + tl.clientWidth / 2) / pxPerSec) * 1000;
+    pxPerSec = Number(e.target.value); localStorage.setItem('pw.zoom', pxPerSec);
+    drawTimeline(); tl.scrollLeft = (centerMs / 1000) * pxPerSec - tl.clientWidth / 2;
+  };
+
+  // ------------------------------------------------------------ script pane
+  function drawScript() {
+    let lastScene = null;
+    $('#script').innerHTML = clips.map((c) => {
+      const head = c.scene !== lastScene && c.scene_title ? `<h3 style="margin:12px 0 4px">${esc(c.scene_title)}</h3>` : '';
+      lastScene = c.scene;
+      if (c.track === 'voice') return `${head}<div class="script-line ${selected === c.id ? 'sel' : ''}" data-sid="${c.id}"><span class="who">${esc(c.character_name || '?')}</span> <span class="dir">${esc(c.direction)}</span><div>${esc(c.text)} ${c.status !== 'ready' ? `<span class="pill ${c.status}">${c.status}</span>` : ''}</div></div>`;
+      return `${head}<div class="script-line ${c.track}" data-sid="${c.id}">${c.track === 'sfx' ? '🔊' : '🎵'} <i>${esc(c.text)}</i> ${c.status !== 'ready' ? `<span class="pill ${c.status}">${c.status}</span>` : ''}</div>`;
+    }).join('') || '<p class="muted">No script yet. Run the "Adapt the script" step first.</p>';
+    $('#script').querySelectorAll('[data-sid]').forEach((d) => (d.onclick = () => select(Number(d.dataset.sid), false, true)));
+  }
+
+  // ------------------------------------------------------------ inspector
+  function select(id, fromTimeline, scrollTo) {
+    selected = id;
+    inner.querySelectorAll('.clip.sel').forEach((x) => x.classList.remove('sel'));
+    inner.querySelector(`.clip[data-id="${id}"]`)?.classList.add('sel');
+    const c = clips.find((x) => x.id === id); if (!c) return;
+    if (scrollTo && c.start_ms != null) { tl.scrollLeft = (c.start_ms / 1000) * pxPerSec - 80; playhead = c.start_ms; tick(); }
+    if (fromTimeline) $('#script').querySelector(`[data-sid="${id}"]`)?.scrollIntoView({ block: 'nearest' });
+    drawInspector(c);
+  }
+
+  function drawInspector(c) {
+    const p = c.params || {};
+    const isVoice = c.track === 'voice';
+    $('#insp').innerHTML = `
+      <div class="row"><h3 class="grow" style="margin:0">${isVoice ? 'Spoken line' : c.track === 'sfx' ? 'Sound effect' : 'Music cue'}</h3><span class="pill ${c.status}">${c.status}</span></div>
+      <div class="tiny muted">${esc(c.scene_title)} · at ${fmtTime(c.start_ms)} · ${fmtTime(c.duration_ms)}</div>
+      ${c.error ? `<div class="error" style="margin-top:6px">${esc(c.error)}</div>` : ''}
+      ${isVoice ? `<label>Character</label><select id="i_char">${cast.map((x) => `<option value="${x.id}" ${x.id === c.character_id ? 'selected' : ''}>${esc(x.name)}${x.voice_name ? '' : ' (no voice)'}</option>`).join('')}</select>` : ''}
+      <label>${isVoice ? 'Words' : 'Describe the sound'}</label><textarea id="i_text" style="min-height:${isVoice ? 110 : 70}px">${esc(c.text)}</textarea>
+      ${isVoice ? `<label>Direction (how to say it)</label><input id="i_dir" value="${esc(c.direction)}" placeholder="e.g. a furious whisper, then rising to a shout">
+        <div class="grid2"><div><label>Emotion</label><select id="i_emo">${EMOTIONS.map((x) => `<option ${x === (c.emotion || '') ? 'selected' : ''} value="${x}">${x || '(none)'}</option>`).join('')}</select></div>
+        <div><label>Speed <span id="spv">${p.speed ?? 1}</span></label><input type="range" id="i_speed" min="0.6" max="1.5" step="0.02" value="${p.speed ?? 1}"></div></div>
+        <label>Pitch <span id="ptv">${p.pitch ?? 0}</span> (MiniMax voices)</label><input type="range" id="i_pitch" min="-6" max="6" step="1" value="${p.pitch ?? 0}">`
+    : `<div class="grid2"><div><label>Length (seconds)</label><input id="i_sec" type="number" min="1" max="600" value="${p.seconds || Math.round((c.duration_ms || 4000) / 1000)}"></div>
+        ${c.track === 'music' ? `<div><label>Role</label><select id="i_role">${['theme', 'transition', 'bed', 'sting'].map((r) => `<option ${r === p.role ? 'selected' : ''}>${r}</option>`).join('')}</select></div>`
+        : `<div><label>Placement</label><select id="i_place"><option value="foreground" ${c.kind !== 'ambience' ? 'selected' : ''}>foreground</option><option value="background" ${c.kind === 'ambience' ? 'selected' : ''}>background ambience</option></select></div>`}</div>`}
+      <label>Volume <span id="gv">${c.gain_db || 0}</span> dB</label><input type="range" id="i_gain" min="-24" max="12" step="1" value="${c.gain_db || 0}">
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="regen">${isVoice ? 'Re-record' : 'Regenerate'}</button>
+        <button id="save">Save</button>
+        <button id="hear" ${c.audio_path ? '' : 'disabled'}>▶ Hear</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="sm" id="lock">${c.locked ? 'Unpin position' : 'Pin position'}</button>
+        <button class="sm" id="addline">+ Line after</button><button class="sm" id="addsfx">+ Sound after</button><button class="sm" id="addmus">+ Music after</button>
+        <button class="sm danger" id="del">Delete</button>
+      </div>
+      ${(c.takes || []).length ? `<label>Earlier takes</label><div class="takes">${c.takes.map((t, i) => `<div><button class="sm" data-tplay="${i}">▶</button><span class="grow">${new Date(t.at).toLocaleString()} · ${fmtTime(t.duration_ms)}</span><button class="sm" data-trestore="${i}">Use this take</button></div>`).join('')}</div>` : ''}`;
+    const v = (s) => $(`#insp ${s}`);
+    if (isVoice) {
+      v('#i_speed').oninput = (e) => (v('#spv').textContent = e.target.value);
+      v('#i_pitch').oninput = (e) => (v('#ptv').textContent = e.target.value);
+    }
+    v('#i_gain').oninput = (e) => (v('#gv').textContent = e.target.value);
+    const body = () => {
+      const b = { text: v('#i_text').value, gain_db: Number(v('#i_gain').value) };
+      if (isVoice) Object.assign(b, { direction: v('#i_dir').value, emotion: v('#i_emo').value || null, character_id: Number(v('#i_char').value), params: { speed: Number(v('#i_speed').value), pitch: Number(v('#i_pitch').value) } });
+      else b.params = { seconds: Number(v('#i_sec').value), ...(v('#i_role') ? { role: v('#i_role').value } : {}), ...(v('#i_place') ? { placement: v('#i_place').value } : {}) };
+      return b;
+    };
+    v('#save').onclick = (e) => act(e.target, async () => { await api(`/clips/${c.id}`, { method: 'PATCH', body: { ...body(), relayout: true } }); await reloadClips(); select(c.id); }, 'Saved (the audio is unchanged until you re-record)');
+    v('#regen').onclick = (e) => act(e.target, async () => { await api(`/clips/${c.id}`, { method: 'PATCH', body: { ...body(), regenerate: true } }); await reloadClips(); select(c.id); }, 'Re-recording… it will appear on the timeline in a moment');
+    v('#hear').onclick = async () => { const b = await loadBuf(c); if (!b) return; if (ctx.state === 'suspended') await ctx.resume(); const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start(); };
+    v('#lock').onclick = (e) => act(e.target, async () => { await api(`/clips/${c.id}`, { method: 'PATCH', body: { locked: !c.locked, relayout: true } }); await reloadClips(); select(c.id); });
+    v('#del').onclick = (e) => confirm('Delete this clip?') && act(e.target, async () => { await api(`/clips/${c.id}`, { method: 'DELETE' }); selected = null; await reloadClips(); $('#insp').innerHTML = ''; });
+    const add = (track) => act(null, async () => {
+      const text = prompt(track === 'voice' ? 'Words for the new line:' : track === 'sfx' ? 'Describe the sound effect:' : 'Describe the music:');
+      if (!text) return;
+      const r = await api(`/projects/${projectId}/clips`, { body: { after_seq: c.seq, track, text, character_id: track === 'voice' ? c.character_id : null, params: track === 'voice' ? {} : { seconds: track === 'sfx' ? 3 : 10, role: track === 'music' ? 'sting' : undefined } } });
+      await reloadClips(); select(r.id);
+    }, 'Added; generating audio');
+    v('#addline').onclick = () => add('voice'); v('#addsfx').onclick = () => add('sfx'); v('#addmus').onclick = () => add('music');
+    $('#insp').querySelectorAll('[data-tplay]').forEach((b) => (b.onclick = () => new Audio(media(c.takes[b.dataset.tplay].audio_path)).play()));
+    $('#insp').querySelectorAll('[data-trestore]').forEach((b) => (b.onclick = () => act(b, async () => { await api(`/clips/${c.id}/takes/${b.dataset.trestore}/restore`, { body: {} }); await reloadClips(); select(c.id); })));
+  }
+
+  // ------------------------------------------------------------ data refresh
+  async function reloadClips() {
+    clips = await api(`/projects/${projectId}/clips`);
+    drawTimeline(); drawScript();
+    const busy = clips.filter((c) => ['pending', 'generating'].includes(c.status)).length;
+    const failed = clips.filter((c) => c.status === 'failed').length;
+    $('#status').textContent = `${clips.length} clips${busy ? ` · ${busy} generating` : ''}${failed ? ` · ${failed} failed` : ''}`;
+  }
+  let lastBusySig = '';
+  const poll = setInterval(async () => {
+    const sig = clips.filter((c) => ['pending', 'generating'].includes(c.status)).map((c) => c.id).join(',');
+    if (!sig && !lastBusySig) return;
+    lastBusySig = sig;
+    const fresh = await api(`/projects/${projectId}/clips`).catch(() => null);
+    if (!fresh) return;
+    const changed = JSON.stringify(fresh.map((c) => [c.id, c.status, c.audio_path, c.start_ms])) !== JSON.stringify(clips.map((c) => [c.id, c.status, c.audio_path, c.start_ms]));
+    if (changed) {
+      const scroll = tl.scrollLeft; const focusInInsp = $('#insp').contains(document.activeElement);
+      clips = fresh; drawTimeline(); drawScript(); tl.scrollLeft = scroll;
+      if (selected && !focusInInsp) { const c = clips.find((x) => x.id === selected); if (c) drawInspector(c); }
+      lastBusySig = clips.filter((c) => ['pending', 'generating'].includes(c.status)).map((c) => c.id).join(',');
+    }
+  }, 3000);
+
+  const doExport = (email) => act(null, async () => { await api(`/projects/${projectId}/export`, { body: { email } }); }, email ? `Mixing; it will be emailed to ${email}` : 'Mixing; the new file will appear on the production page');
+  $('#exp').onclick = () => doExport(null);
+  $('#expmail').onclick = () => { const e = prompt('Email the finished mix to:', project.settings.email || ''); if (e) doExport(e.trim()); };
+
+  window.__studioCleanup = () => { stop(); clearInterval(poll); io.disconnect(); document.removeEventListener('keydown', onKey); ctx.close(); window.__studioCleanup = null; };
+  await reloadClips();
+}

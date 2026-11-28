@@ -1,0 +1,105 @@
+// Finding and fetching public-domain texts.
+import { fetchJson } from './providers/http.js';
+
+const UA = { 'User-Agent': 'PlaywrightStudio/0.1 (audio drama tool)' };
+
+export async function searchGutenberg(query) {
+  const j = await fetchJson(`https://gutendex.com/books?search=${encodeURIComponent(query)}`, { headers: UA }, 'Gutendex');
+  return (j.results || []).slice(0, 10).map((b) => ({
+    origin: 'gutenberg', id: b.id, title: b.title,
+    author: (b.authors || []).map((a) => a.name).join('; '),
+    url: `https://www.gutenberg.org/ebooks/${b.id}`,
+    textUrl: pickText(b.formats) || `https://www.gutenberg.org/cache/epub/${b.id}/pg${b.id}.txt`,
+    downloads: b.download_count,
+  }));
+}
+const pickText = (f = {}) => Object.entries(f).find(([k, v]) => k.startsWith('text/plain') && !v.endsWith('.zip'))?.[1];
+
+export async function searchWikisource(query) {
+  const u = `https://en.wikisource.org/w/api.php?action=query&list=search&format=json&srlimit=8&srsearch=${encodeURIComponent(query)}`;
+  const j = await fetchJson(u, { headers: UA }, 'Wikisource search');
+  return (j.query?.search || []).map((r) => ({ origin: 'wikisource', title: r.title, author: '', url: `https://en.wikisource.org/wiki/${encodeURIComponent(r.title.replace(/ /g, '_'))}`, snippet: r.snippet?.replace(/<[^>]+>/g, '') }));
+}
+
+export async function searchArchive(query) {
+  const u = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(`(${query}) AND mediatype:texts`)}&fl[]=identifier&fl[]=title&fl[]=creator&rows=8&output=json`;
+  const j = await fetchJson(u, { headers: UA }, 'Internet Archive search');
+  return (j.response?.docs || []).map((d) => ({ origin: 'archive', id: d.identifier, title: d.title, author: [].concat(d.creator || []).join('; '), url: `https://archive.org/details/${d.identifier}` }));
+}
+
+export async function searchAll(query) {
+  const settle = await Promise.allSettled([searchGutenberg(query), searchWikisource(query), searchArchive(query)]);
+  return settle.flatMap((s) => (s.status === 'fulfilled' ? s.value : []));
+}
+
+export async function fetchText(cand) {
+  if (cand.origin === 'gutenberg') {
+    const urls = [cand.textUrl, `https://www.gutenberg.org/cache/epub/${cand.id}/pg${cand.id}.txt`, `https://www.gutenberg.org/files/${cand.id}/${cand.id}.txt`].filter(Boolean);
+    for (const u of urls) {
+      const r = await fetch(u, { headers: UA, redirect: 'follow' });
+      if (r.ok) return stripGutenberg(await r.text());
+    }
+    throw new Error(`could not download Gutenberg #${cand.id}`);
+  }
+  if (cand.origin === 'wikisource') {
+    const title = decodeURIComponent(cand.url.split('/wiki/')[1] || cand.title);
+    return wikisourceText(title);
+  }
+  if (cand.origin === 'archive') {
+    const meta = await fetchJson(`https://archive.org/metadata/${cand.id}`, { headers: UA }, 'Archive metadata');
+    const f = (meta.files || []).find((x) => x.name.endsWith('_djvu.txt')) || (meta.files || []).find((x) => x.name.endsWith('.txt'));
+    if (!f) throw new Error('no plain text in that Internet Archive item');
+    const r = await fetch(`https://archive.org/download/${cand.id}/${encodeURIComponent(f.name)}`, { headers: UA });
+    if (!r.ok) throw new Error(`Archive download ${r.status}`);
+    return (await r.text()).replace(/\r/g, '');
+  }
+  if (cand.origin === 'url') {
+    const r = await fetch(cand.url, { headers: UA });
+    if (!r.ok) throw new Error(`download ${r.status}`);
+    const t = await r.text();
+    return /<html|<body/i.test(t.slice(0, 2000)) ? htmlToText(t) : stripGutenberg(t);
+  }
+  throw new Error(`unknown source ${cand.origin}`);
+}
+
+// Wikisource works are often split into subpages; gather them in order.
+async function wikisourceText(title, depth = 0) {
+  const j = await fetchJson(`https://en.wikisource.org/w/api.php?action=parse&format=json&prop=text|links&page=${encodeURIComponent(title)}`, { headers: UA }, 'Wikisource');
+  const html = j.parse?.text?.['*'] || '';
+  let text = htmlToText(html);
+  if (depth === 0 && text.length < 4000) {
+    const subs = (j.parse?.links || []).map((l) => l['*']).filter((t) => t.startsWith(`${title}/`)).slice(0, 80);
+    for (const s of subs) text += `\n\n${await wikisourceText(s, 1)}`;
+  }
+  return text;
+}
+
+export function stripGutenberg(t) {
+  t = t.replace(/\r/g, '');
+  const s = t.search(/\*\*\* ?START OF (THE|THIS) PROJECT GUTENBERG[^\n]*\n/i);
+  if (s >= 0) t = t.slice(t.indexOf('\n', s) + 1);
+  const e = t.search(/\*\*\* ?END OF (THE|THIS) PROJECT GUTENBERG/i);
+  if (e >= 0) t = t.slice(0, e);
+  return t.trim();
+}
+
+export function htmlToText(h) {
+  return h.replace(/<(script|style|sup class="reference")[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|h\d|li|tr|dd|dt)>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n))
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// Split text into chunks of roughly `size` characters at paragraph breaks.
+export function chunk(text, size = 14000) {
+  const paras = text.split(/\n\s*\n/);
+  const out = []; let cur = '';
+  for (const p of paras) {
+    if (cur && cur.length + p.length > size) { out.push(cur); cur = ''; }
+    cur += (cur ? '\n\n' : '') + p;
+    while (cur.length > size * 1.5) { out.push(cur.slice(0, size)); cur = cur.slice(size); }
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}

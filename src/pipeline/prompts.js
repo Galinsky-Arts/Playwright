@@ -1,0 +1,196 @@
+// Prompts and output schemas for the language-model steps.
+
+const INTENSITY = {
+  restrained: 'Understated, naturalistic, intimate.',
+  natural: 'Natural, engaged, clearly characterised.',
+  dramatic: 'Big, theatrical, golden-age radio drama: vivid contrasts, relish in the language, strong emotional peaks.',
+  'over the top': 'Maximum melodrama: thunderous, grandiose, every emotion pushed to the hilt while staying intelligible.',
+};
+export const intensityNote = (i) => INTENSITY[i] || INTENSITY.natural;
+
+// ------------------------------------------------------------------ brief
+export const BRIEF_SYSTEM = `You are the producer of an audio production company that makes audiobooks and full-cast radio plays in the style of golden-age radio drama. You read a client's request and turn it into a precise production brief. Be literal about what the client asked for; never invent edits they did not ask for.`;
+
+export const briefPrompt = (p) => `Production type: ${p.kind === 'audiobook' ? 'AUDIOBOOK (single narrator voice suited to the genre)' : 'RADIO PLAY (full cast, dramatic performance, optional music and sound effects)'}
+Project title so far: ${p.title || '(none)'}
+${p.source?.text ? `The client supplied their own text; it begins:\n"""${p.source.text.slice(0, 1500)}"""\n` : ''}
+Client request:
+"""${p.prompt}"""
+
+Write the brief. edit_instructions must capture every change the client asked for to the text (removals, replacements, name expansions such as turning a censored "N——" into a full name), each as one clear, self-contained instruction, keeping the client's intent and any exact wording they gave. If they said to change something "as minimally as possible", say so in the instruction. Choose intensity from the client's words (default "natural" for audiobooks, "dramatic" for radio plays unless they said otherwise).`;
+
+export const BRIEF_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string', description: 'Title of the work' },
+    author: { type: 'string' },
+    search_query: { type: 'string', description: 'Short query to find the text in public-domain libraries, e.g. "The Group Warren"' },
+    genre: { type: 'string' },
+    summary: { type: 'string', description: 'One sentence: what we are making' },
+    edit_instructions: { type: 'array', items: { type: 'string' } },
+    intensity: { type: 'string', enum: ['restrained', 'natural', 'dramatic', 'over the top'] },
+    music: { type: 'boolean', description: 'Whether to include a music score' },
+    sfx: { type: 'boolean', description: 'Whether to include sound effects (radio plays)' },
+    style_notes: { type: 'string', description: 'Any other performance or production wishes' },
+  },
+  required: ['title', 'author', 'search_query', 'edit_instructions', 'intensity', 'music', 'sfx', 'summary'],
+};
+
+export const pickPrompt = (brief, cands) => `We want the complete text of "${brief.title}" by ${brief.author || 'unknown author'}.
+Candidates:
+${cands.map((c, i) => `[${i}] ${c.origin}: "${c.title}" — ${c.author || '?'} ${c.snippet ? `(${c.snippet.slice(0, 120)})` : ''}`).join('\n')}
+
+Rank the candidates that are this exact work (prefer complete texts; Project Gutenberg first, then Wikisource, then Internet Archive). Leave out anything that is a different work, a study about it, or an anthology unless nothing else matches.`;
+
+// ------------------------------------------------------------------ research
+export const RESEARCH_SYSTEM = `You are a dramaturg and sound designer researching a literary work for an audio production. Use web search to check facts. Be specific and historically careful; cite what you rely on.`;
+
+export const researchPrompt = (p) => {
+  const b = p.plan.brief || {};
+  const t = p.source?.text || '';
+  return `Research "${b.title}" by ${b.author || 'unknown'} for ${p.kind === 'audiobook' ? 'an audiobook' : 'a full-cast radio play'}.
+Client brief: ${b.summary || ''}. Edits requested: ${(b.edit_instructions || []).join(' | ') || 'none'}. Style: ${b.style_notes || ''}
+
+Opening of the text we will use:
+"""${t.slice(0, 9000)}"""
+
+Cover:
+1. The work: date, setting, plot, tone, historical context.
+2. ${p.kind === 'audiobook' ? 'Genre and what kind of narrator voice suits it (age, gender, accent, timbre, pace), plus any recurring characters whose dialogue the narrator should colour.' : 'Every speaking character: who they are (and any real person they satirise), age, gender, class, temperament, and how they should SOUND — timbre, pitch, pace, accent appropriate to the setting, verbal mannerisms.'}
+3. Music: what music is right for this period and place (instruments, forms, specific public-domain tunes or composers), and what would be anachronistic.
+4. Soundscape: places, ambient sounds and effects the scenes need.
+5. Anything in the client's edit instructions that the scholarship bears on — e.g. who censored or abbreviated names (like "N——" or "G——") actually refer to in this text, and where the offensive passages are. If the client's assumption differs from the scholarly consensus, say so clearly.`;
+};
+
+export const researchExtractPrompt = (p, notes) => `Research notes:
+"""${notes}"""
+
+Production type: ${p.kind}. Turn these notes into the production bible. For each character, voice_brief is a vivid casting description a voice designer can use (gender, age, timbre, pitch, pace, accent, attitude). notes_for_user lists anything the client should know before approving (factual corrections to their instructions, sensitive content, doubts about the edition).`;
+
+export const RESEARCH_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string' },
+    period: { type: 'string' },
+    characters: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Name as it appears in speech headings' },
+          aliases: { type: 'array', items: { type: 'string' } },
+          description: { type: 'string' },
+          gender: { type: 'string' },
+          age: { type: 'string' },
+          voice_brief: { type: 'string' },
+        },
+        required: ['name', 'description', 'voice_brief'],
+      },
+    },
+    narrator_brief: { type: 'string', description: 'Voice for the narrator/announcer' },
+    music: {
+      type: 'object',
+      properties: { palette: { type: 'string' }, avoid: { type: 'string' }, cues: { type: 'array', items: { type: 'string' } } },
+      required: ['palette', 'avoid'],
+    },
+    soundscape: { type: 'string' },
+    notes_for_user: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['summary', 'characters', 'narrator_brief', 'music', 'soundscape', 'notes_for_user'],
+};
+
+// ------------------------------------------------------------------ adapt (radio play)
+export const ADAPT_SYSTEM = `You are an adapter of stage plays and prose into golden-age radio drama scripts (think Mercury Theatre On the Air). You produce a cue list: spoken lines, brief announcer narration, sound effects and music cues.
+Rules:
+- Keep the author's dialogue verbatim, in order, except where the client's edit instructions require a change. Make each required change as minimally as the client asked, and record every change in "edits".
+- Split long speeches into several consecutive "line" cues for the same character at natural breath points (each under about 600 characters).
+- Stage directions become sound effects, a short announcer line, or delivery notes — never read stage directions aloud verbatim. Use the announcer sparingly: an opening introduction, scene settings, and only what a listener cannot infer.
+- Give every line a short, actable "direction" (e.g. "seething, through clenched teeth") and an "emotion".
+- Character names must match the cast list exactly; use "Announcer" for narration.
+- Music cues: "theme" (opening/closing), "transition" (between scenes, 5–12 s), "bed" (quiet underscore for a scene), "sting" (2–4 s dramatic punctuation). Write each music prompt for an instrumental generator, naming period-correct instruments and mood, never anachronistic styles.
+- Sound effects: a vivid, specific description for a sound-effect generator; "placement" foreground (plays, then dialogue continues) or background (ambience under dialogue).
+- Put anything the client should know (e.g. an instruction that conflicts with the scholarship) in "flags".`;
+
+export const adaptPrompt = (p, text, i, n, prev) => {
+  const b = p.plan.brief || {};
+  const r = p.research || {};
+  return `Work: "${b.title}" by ${b.author}. Delivery intensity: ${p.settings.intensity} — ${intensityNote(p.settings.intensity)}
+Client's edit instructions (apply all of them wherever they occur in this part):
+${(b.edit_instructions || []).map((e) => `- ${e}`).join('\n') || '- none'}
+Other wishes: ${b.style_notes || 'none'}
+Research notes on names and sensitive passages: ${(r.notes_for_user || []).join(' | ') || 'none'}
+Cast: ${(r.characters || []).map((c) => c.name + (c.aliases?.length ? ` (also ${c.aliases.join(', ')})` : '')).join(', ')}, Announcer
+Music palette: ${r.music?.palette || ''}. Avoid: ${r.music?.avoid || ''}. Soundscape: ${r.soundscape || ''}
+Music: ${p.settings.music ? 'yes' : 'no music cues'}. Sound effects: ${p.settings.sfx ? 'yes' : 'no sfx cues'}.
+
+This is part ${i + 1} of ${n}.${i === 0 ? ' Begin with an opening theme and an announcer introduction of the play and author.' : ''}${i === n - 1 ? ' End with a closing announcer line and closing theme.' : ' Do not conclude the play; it continues in the next part.'}
+${prev.length ? `The previous part ended with these cues (do not repeat them):\n${JSON.stringify(prev)}` : ''}
+Use a "scene" cue whenever a new scene starts (scene number + title).
+
+Text of this part:
+"""
+${text}
+"""`;
+};
+
+export const ADAPT_SCHEMA = {
+  type: 'object',
+  properties: {
+    cues: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['scene', 'line', 'narration', 'sfx', 'music'] },
+          scene: { type: 'integer' },
+          scene_title: { type: 'string' },
+          character: { type: 'string', description: 'For line/narration' },
+          text: { type: 'string', description: 'Spoken words (line/narration)' },
+          direction: { type: 'string' },
+          emotion: { type: 'string', enum: ['neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'] },
+          nonverbal: { type: 'string', enum: ['laughs', 'chuckle', 'coughs', 'clear-throat', 'groans', 'breath', 'gasps', 'sighs', 'snorts', 'sniffs'], description: 'Optional sound the actor makes before the line' },
+          prompt: { type: 'string', description: 'Generator prompt (sfx/music)' },
+          seconds: { type: 'number', description: 'Length for sfx/music' },
+          role: { type: 'string', enum: ['theme', 'transition', 'bed', 'sting'] },
+          placement: { type: 'string', enum: ['foreground', 'background'] },
+          pause_after_ms: { type: 'integer' },
+          overlap_prev: { type: 'boolean', description: 'Line interrupts the previous one' },
+        },
+        required: ['type'],
+      },
+    },
+    edits: { type: 'array', items: { type: 'object', properties: { original: { type: 'string' }, replacement: { type: 'string' }, reason: { type: 'string' } }, required: ['original', 'replacement'] } },
+    flags: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['cues', 'edits'],
+};
+
+// ------------------------------------------------------------------ edits (audiobook)
+export const EDIT_SYSTEM = 'You apply a client\'s requested edits to a text by proposing exact find/replace pairs. Never paraphrase or modernise anything the client did not ask you to change.';
+export const editPrompt = (b, text) => `Edit instructions:\n${b.edit_instructions.map((e) => `- ${e}`).join('\n')}\n\nFor every place in the text below where an instruction applies, give "find" as an exact substring copied from the text (long enough to be unique) and "replace" as the edited version. If nothing applies, return an empty list.\n\n"""${text}"""`;
+export const EDIT_SCHEMA = { type: 'object', properties: { replacements: { type: 'array', items: { type: 'object', properties: { find: { type: 'string' }, replace: { type: 'string' }, reason: { type: 'string' } }, required: ['find', 'replace'] } } }, required: ['replacements'] };
+
+// ------------------------------------------------------------------ casting
+export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, research, kind }) {
+  const base = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || `${prof.gender || ''} ${prof.age || ''} voice for ${name}`;
+  const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.' : isNarrator ? 'A classic radio-drama announcer: resonant, authoritative, crisp diction.' : `Performance style: ${intensityNote(intensity)}`;
+  return `${base.trim()} ${style} Character: ${name} in "${work}". Clean studio recording, no background noise.`.slice(0, 1800);
+}
+
+export function previewLine(name, research, p) {
+  if (p.kind === 'audiobook') return 'It was a quiet evening, and the lamps were just being lit along the street when the stranger arrived.';
+  return /announcer|narrator/i.test(name) ? `Good evening. Tonight we present ${p.plan.brief?.title || 'our play'}.` : 'You dare to speak to me of honour? Then listen well, for I will not say it twice.';
+}
+
+// ------------------------------------------------------------------ test fixtures
+export const FAKE_PLAY = `THE GROUP\n\nACT I. SCENE I.\n\nHATEALL. Then let them die!\n\nSYLLA. I tremble for the deed.\n\n${'HATEALL. More words to speak. '.repeat(20)}`;
+export function fakeAdapt(i, n) {
+  const cues = [];
+  if (i === 0) cues.push({ type: 'music', role: 'theme', prompt: 'fife and drum theme', seconds: 10 }, { type: 'narration', character: 'Announcer', text: 'Tonight: The Group.' }, { type: 'scene', scene: 1, scene_title: 'Act I, Scene I' });
+  cues.push({ type: 'music', role: 'bed', prompt: 'tense harpsichord underscore' },
+    { type: 'sfx', prompt: 'door creaks open', seconds: 2, placement: 'foreground' },
+    { type: 'line', character: 'Hateall', text: 'Then let them die!', direction: 'savage', emotion: 'angry' },
+    { type: 'line', character: 'Sylla', text: 'I tremble for the deed.', direction: 'fearful whisper', emotion: 'fearful' });
+  if (i === n - 1) cues.push({ type: 'narration', character: 'Announcer', text: 'The end.' }, { type: 'music', role: 'theme', prompt: 'closing theme', seconds: 10 });
+  return { cues, edits: [{ original: 'N----', replacement: 'Lord North', reason: 'client instruction' }], flags: [] };
+}

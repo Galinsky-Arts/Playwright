@@ -1,0 +1,361 @@
+import { api, esc, toast, fmtTime, media, ago, act, meta } from './lib.js';
+import { renderStudio } from './studio.js';
+
+const app = document.getElementById('app');
+let pollTimer = null;
+const stopPoll = () => { clearInterval(pollTimer); pollTimer = null; };
+
+async function route() {
+  stopPoll();
+  window.__studioCleanup?.();
+  app.classList.remove('wide');
+  const [, page, id] = (location.hash || '#/').slice(1).split('/');
+  const s = await api('/session').catch(() => ({ authed: false }));
+  if (!s.authed) return renderLogin();
+  try {
+    if (page === 'project') return await renderProject(Number(id));
+    if (page === 'studio') { app.classList.add('wide'); return await renderStudio(app, Number(id)); }
+    if (page === 'voices') return await renderVoices();
+    if (page === 'characters') return await renderCharacters();
+    return await renderHome();
+  } catch (e) { app.innerHTML = `<div class="card error">${esc(e.message)}</div>`; }
+}
+window.addEventListener('hashchange', route);
+route();
+
+// ------------------------------------------------------------------ login
+function renderLogin() {
+  app.innerHTML = `<div class="card" style="max-width:380px;margin:60px auto">
+    <h2>Sign in</h2><form id="lf"><label>Password</label><input type="password" name="password" autofocus>
+    <div style="margin-top:12px"><button class="primary">Enter</button></div></form></div>`;
+  app.querySelector('#lf').onsubmit = async (e) => {
+    e.preventDefault();
+    await act(null, () => api('/login', { body: { password: e.target.password.value } }));
+    location.hash = '#/'; route();
+  };
+}
+
+// ------------------------------------------------------------------ home
+async function renderHome() {
+  const [m, projects] = await Promise.all([meta(), api('/projects')]);
+  let kind = localStorage.getItem('pw.kind') || 'radio_play';
+  const draw = () => {
+    const order = m.stepOrder[kind], d = m.defaults[kind];
+    app.innerHTML = `
+    <div class="card">
+      <h1>New production</h1>
+      <div class="kind-pick">
+        <button data-kind="radio_play" class="${kind === 'radio_play' ? 'on' : ''}"><b>Radio play</b><span class="small muted">Full cast, dramatic performance, music and sound effects, like the golden age of radio.</span></button>
+        <button data-kind="audiobook" class="${kind === 'audiobook' ? 'on' : ''}"><b>Audiobook</b><span class="small muted">A narrator whose voice suits the book's genre, read chapter by chapter.</span></button>
+      </div>
+      <label>What should we make? Say what to change and how it should feel.</label>
+      <textarea id="prompt" class="prompt" placeholder="${kind === 'radio_play'
+        ? 'e.g. Make Mercy Otis Warren\'s \'The Group\' into a radio play. Replace N---- with Lord North. Make it super dramatic.'
+        : 'e.g. Make an audiobook of Pride and Prejudice with a warm, witty English narrator.'}"></textarea>
+      <div class="grid2">
+        <div><label>Title (optional — found automatically)</label><input id="title"></div>
+        <div><label>Email the finished file to</label><input id="email" type="email" value="${esc(d.email || localStorage.getItem('pw.email') || '')}"></div>
+      </div>
+      <details style="margin-top:14px"><summary>Steps: everything runs automatically unless you set a step to Manual (it will pause there so you can review and edit)</summary>
+        <div class="row" style="margin-top:8px"><button class="sm" data-all="auto">All automatic</button><button class="sm" data-all="manual">All manual</button></div>
+        <div class="modes">${order.map((k) => `<div class="m"><span title="${esc(m.steps[k].help)}">${esc(m.steps[k].label)}</span>
+          <span class="seg" data-step="${k}"><button data-v="auto" class="on">Auto</button><button data-v="manual">Manual</button></span></div>`).join('')}</div>
+      </details>
+      <details style="margin-top:10px"><summary>Voices, music and sound</summary>
+        <div class="grid2">
+          <div><label>Voice provider</label><select id="voiceProvider">${m.voiceProviders.map((p) => `<option value="${p.key}" ${p.key === d.voiceProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label)}${p.available ? '' : ` (needs ${p.needs})`}</option>`).join('')}</select></div>
+          <div><label>Performance</label><select id="intensity">${['auto', 'restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${x === 'auto' ? 'selected' : ''} value="${x}">${x === 'auto' ? 'From my description' : x}</option>`).join('')}</select></div>
+          <div><label>Music</label><select id="musicProvider">${m.musicProviders.map((p) => `<option value="${p.key}" ${p.available ? '' : 'disabled'}>${esc(p.label)}</option>`).join('')}</select>
+            <label><input type="checkbox" id="music" ${d.music ? 'checked' : ''}> Include music</label></div>
+          ${kind === 'radio_play' ? `<div><label>Sound effects</label><select id="sfxProvider">${m.sfxProviders.map((p) => `<option value="${p.key}" ${p.available ? '' : 'disabled'}>${esc(p.label)}</option>`).join('')}</select>
+            <label><input type="checkbox" id="sfx" ${d.sfx ? 'checked' : ''}> Include sound effects</label></div>` : ''}
+        </div>
+        <label><input type="checkbox" id="reuse" checked> Reuse voices already saved in the character bank</label>
+      </details>
+      <details style="margin-top:10px"><summary>Use my own text instead of searching the libraries</summary>
+        <textarea id="sourceText" placeholder="Paste the full text here" style="min-height:120px"></textarea>
+      </details>
+      <div style="margin-top:16px"><button class="primary" id="go">Start production</button></div>
+    </div>
+    <div class="card"><h2>Productions</h2><div class="list">
+      ${projects.length ? projects.map((p) => `<div class="item"><span class="pill ${p.status}">${esc(p.status)}</span>
+        <a class="title grow" href="#/project/${p.id}">${esc(p.title)}</a>
+        <span class="small muted">${p.kind === 'audiobook' ? 'Audiobook' : 'Radio play'}${p.duration_ms ? ` · ${fmtTime(p.duration_ms)}` : ''}${p.current_step ? ` · ${esc(m.steps[p.current_step]?.label)}` : ''} · ${ago(p.updated_at)}</span>
+        <a class="btn sm" href="#/studio/${p.id}">Studio</a></div>`).join('') : '<p class="muted">Nothing yet.</p>'}
+    </div></div>`;
+
+    app.querySelectorAll('[data-kind]').forEach((b) => (b.onclick = () => { kind = b.dataset.kind; localStorage.setItem('pw.kind', kind); draw(); }));
+    const setSeg = (seg, v) => seg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.v === v));
+    app.querySelectorAll('.seg[data-step]').forEach((seg) => seg.querySelectorAll('button').forEach((b) => (b.onclick = () => setSeg(seg, b.dataset.v))));
+    app.querySelectorAll('[data-all]').forEach((b) => (b.onclick = () => app.querySelectorAll('.seg[data-step]').forEach((s) => setSeg(s, b.dataset.all))));
+    app.querySelector('#go').onclick = (e) => act(e.target, async () => {
+      const modes = {};
+      app.querySelectorAll('.seg[data-step]').forEach((s) => { modes[s.dataset.step] = s.querySelector('.on').dataset.v; });
+      const v = (id) => app.querySelector(`#${id}`);
+      const email = v('email').value.trim(); localStorage.setItem('pw.email', email);
+      const settings = {
+        voiceProvider: v('voiceProvider').value, intensity: v('intensity').value, musicProvider: v('musicProvider').value,
+        music: v('music').checked, musicFromBrief: false, reuseBankVoices: v('reuse').checked, email,
+      };
+      if (v('sfx')) { settings.sfx = v('sfx').checked; settings.sfxFromBrief = false; settings.sfxProvider = v('sfxProvider').value; }
+      // If the user left the music/sfx boxes at their defaults, let their written request decide.
+      if (settings.music === d.music) delete settings.musicFromBrief;
+      if (v('sfx') && settings.sfx === d.sfx) delete settings.sfxFromBrief;
+      const r = await api('/projects', { body: { kind, prompt: v('prompt').value, title: v('title').value, modes, settings, sourceText: v('sourceText').value.trim() || undefined } });
+      location.hash = `#/project/${r.id}`;
+    });
+  };
+  draw();
+}
+
+// ------------------------------------------------------------------ project
+async function renderProject(id) {
+  const m = await meta();
+  let view = null; // step whose details are open
+  let last = '';
+  const load = async () => {
+    const d = await api(`/projects/${id}`);
+    const sig = JSON.stringify([d.steps, d.project.status, d.events[0]?.id, d.counts, d.renders.length, d.cast.map((c) => c.voice_id)]);
+    if (sig === last) return; last = sig;
+    const focus = document.activeElement;
+    if (focus && app.contains(focus) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(focus.tagName)) return; // don't wipe edits in progress
+    draw(d);
+  };
+  const draw = (d) => {
+    const p = d.project;
+    const current = d.steps.find((s) => !['done', 'skipped'].includes(s.status));
+    const shown = view || (current?.status === 'review' ? current.key : null);
+    app.innerHTML = `
+    <div class="card">
+      <div class="row"><div class="grow"><h1 style="margin:0">${esc(p.title)}</h1>
+        <div class="small muted">${p.kind === 'audiobook' ? 'Audiobook' : 'Radio play'} · <span class="pill ${p.status}">${esc(p.status)}</span></div></div>
+        ${p.status === 'paused' || p.status === 'failed' ? '<button data-a="resume" class="primary">Resume</button>' : p.status === 'running' ? '<button data-a="pause">Pause</button>' : ''}
+        <a class="btn primary" href="#/studio/${p.id}">Open studio</a>
+        <button data-a="delete" class="danger sm">Delete</button>
+      </div>
+      ${p.prompt ? `<p class="small muted" style="margin:10px 0 0">“${esc(p.prompt)}”</p>` : ''}
+    </div>
+    <div class="grid2">
+      <div class="card"><h2>Production steps</h2><div class="steps">
+        ${d.steps.map((s, i) => `<div class="step ${s.status} ${current?.key === s.key ? 'active' : ''}">
+          <span class="num">${s.status === 'done' ? '✓' : s.status === 'failed' ? '!' : i + 1}</span>
+          <div><div class="row" style="gap:8px"><b style="cursor:pointer" data-view="${s.key}">${esc(m.steps[s.key].label)}</b><span class="pill ${s.status}">${s.status === 'review' ? 'your review' : s.status}</span></div>
+            <div class="small muted">${esc(s.message || m.steps[s.key].help)}</div>
+            ${['running', 'queued'].includes(s.status) ? `<div class="bar"><i style="width:${Math.round((s.progress || 0) * 100)}%"></i></div>` : ''}
+            ${s.error ? `<div class="error">${esc(s.error)}</div>` : ''}</div>
+          <div class="row" style="gap:6px">
+            <span class="seg" data-mode="${s.key}"><button class="${s.mode === 'auto' ? 'on' : ''}" data-v="auto">Auto</button><button class="${s.mode === 'manual' ? 'on' : ''}" data-v="manual">Manual</button></span>
+            ${s.status === 'review' ? `<button class="primary sm" data-approve="${s.key}">Approve</button>` : ''}
+            ${['done', 'review', 'failed', 'skipped'].includes(s.status) ? `<button class="sm" data-rerun="${s.key}" title="Run this step and the ones after it again">Redo</button>` : ''}
+            ${s.status === 'failed' ? `<button class="sm" data-skip="${s.key}">Skip</button>` : ''}
+          </div></div>`).join('')}
+      </div></div>
+      <div>
+        <div class="card" id="detail">${shown ? '' : `<p class="muted">Click a step's name to see and edit what it produced.</p>`}</div>
+        ${d.renders.length ? `<div class="card"><h3>Finished files</h3>${d.renders.map((r) => `<div class="row" style="margin:6px 0">
+          <audio controls preload="none" src="/api/renders/${r.id}/download" style="flex:1"></audio>
+          <a class="btn sm" href="/api/renders/${r.id}/download">Download</a><span class="tiny muted">${fmtTime(r.duration_ms)} · ${ago(r.created_at)}${r.emailed_to ? ' · emailed' : ''}</span></div>`).join('')}</div>` : ''}
+        <div class="card"><h3>Activity</h3><div class="log">${d.events.map((e) => `<div class="${e.level}">${new Date(e.created_at).toLocaleTimeString()} — ${esc(e.message)}</div>`).join('')}</div></div>
+      </div>
+    </div>`;
+    if (shown) renderDetail(app.querySelector('#detail'), shown, d, m, () => { last = ''; load(); });
+
+    app.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => { view = b.dataset.view; draw(d); }));
+    app.querySelectorAll('[data-approve]').forEach((b) => (b.onclick = () => act(b, async () => { await api(`/projects/${id}/steps/${b.dataset.approve}/approve`, { body: {} }); view = null; last = ''; load(); })));
+    app.querySelectorAll('[data-rerun]').forEach((b) => (b.onclick = () => {
+      if (!confirm(`Run "${m.steps[b.dataset.rerun].label}" again, and every step after it?`)) return;
+      act(b, async () => { await api(`/projects/${id}/steps/${b.dataset.rerun}/rerun`, { body: {} }); last = ''; load(); });
+    }));
+    app.querySelectorAll('[data-skip]').forEach((b) => (b.onclick = () => act(b, async () => { await api(`/projects/${id}/steps/${b.dataset.skip}/skip`, { body: {} }); last = ''; load(); })));
+    app.querySelectorAll('.seg[data-mode]').forEach((seg) => seg.querySelectorAll('button').forEach((b) => (b.onclick = () => act(b, async () => {
+      await api(`/projects/${id}/steps/${seg.dataset.mode}`, { method: 'PATCH', body: { mode: b.dataset.v } }); last = ''; load();
+    }))));
+    app.querySelectorAll('[data-a]').forEach((b) => (b.onclick = () => act(b, async () => {
+      const a = b.dataset.a;
+      if (a === 'delete') { if (!confirm('Delete this production and all its audio?')) return; await api(`/projects/${id}`, { method: 'DELETE' }); location.hash = '#/'; return; }
+      await api(`/projects/${id}/${a}`, { body: {} }); last = ''; load();
+    })));
+  };
+  await load();
+  pollTimer = setInterval(() => load().catch(() => {}), 3000);
+}
+
+// Details and editing for each step.
+function renderDetail(el, key, d, m, reload) {
+  const p = d.project, pid = p.id;
+  const title = `<h3>${esc(m.steps[key].label)}</h3>`;
+  if (key === 'brief') {
+    const b = p.plan.brief || {};
+    el.innerHTML = `${title}<div class="grid2"><div><label>Title</label><input id="b_title" value="${esc(b.title)}"></div><div><label>Author</label><input id="b_author" value="${esc(b.author)}"></div></div>
+      <label>Search the libraries for</label><input id="b_q" value="${esc(b.search_query)}">
+      <label>Edits to make to the text (one per line)</label><textarea id="b_edits" style="min-height:110px">${esc((b.edit_instructions || []).join('\n'))}</textarea>
+      <label>Performance</label><select id="b_int">${['restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${p.settings.intensity === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+      <div class="row"><label><input type="checkbox" id="b_music" ${p.settings.music ? 'checked' : ''}> Music</label>${p.kind === 'radio_play' ? `<label><input type="checkbox" id="b_sfx" ${p.settings.sfx ? 'checked' : ''}> Sound effects</label>` : ''}</div>
+      <label>Other notes</label><textarea id="b_style">${esc(b.style_notes)}</textarea>
+      <div style="margin-top:10px"><button class="primary" id="save">Save</button></div>`;
+    el.querySelector('#save').onclick = (e) => act(e.target, async () => {
+      const v = (i) => el.querySelector(`#${i}`);
+      await api(`/projects/${pid}`, { method: 'PATCH', body: {
+        title: v('b_title').value,
+        brief: { title: v('b_title').value, author: v('b_author').value, search_query: v('b_q').value, edit_instructions: v('b_edits').value.split('\n').map((x) => x.trim()).filter(Boolean), style_notes: v('b_style').value },
+        settings: { intensity: v('b_int').value, music: v('b_music').checked, ...(v('b_sfx') ? { sfx: v('b_sfx').checked } : {}) },
+      } });
+      reload();
+    }, 'Saved');
+    return;
+  }
+  if (key === 'source') {
+    const s = p.source || {};
+    el.innerHTML = `${title}${s.length ? `<p class="small">${esc(s.title || 'Text')} ${s.author ? `— ${esc(s.author)}` : ''} · ${esc(s.origin || '')} · ${s.length.toLocaleString()} characters ${s.url ? `· <a href="${esc(s.url)}" target="_blank" rel="noopener">source</a>` : ''}</p>
+      <textarea readonly style="min-height:160px;font-size:12px">${esc(s.preview)}</textarea>` : '<p class="muted">No text yet.</p>'}
+      <label>Search for another edition</label><div class="row"><input id="sq" class="grow" value="${esc(p.plan.brief?.search_query || '')}"><button id="sgo">Search</button></div>
+      <div id="cands" class="list small"></div>
+      <label>Or paste the text / upload a .txt file</label><textarea id="paste" placeholder="Paste text"></textarea>
+      <div class="row" style="margin-top:6px"><button id="psave">Use pasted text</button><input type="file" id="file" accept=".txt,text/plain" style="width:auto"></div>`;
+    const cands = s.candidates || [];
+    const showC = (list) => { el.querySelector('#cands').innerHTML = list.map((c, i) => `<div class="item"><span class="pill">${esc(c.origin)}</span><span class="grow">${esc(c.title)} <span class="muted">${esc(c.author || '')}</span></span><button class="sm" data-use="${i}">Use this</button></div>`).join('');
+      el.querySelectorAll('[data-use]').forEach((b) => (b.onclick = () => act(b, async () => { await api(`/projects/${pid}/source/select`, { body: { candidate: list[b.dataset.use] } }); reload(); }, 'Text loaded'))); };
+    if (cands.length) showC(cands);
+    el.querySelector('#sgo').onclick = (e) => act(e.target, async () => showC(await api(`/projects/${pid}/source/search`, { body: { query: el.querySelector('#sq').value } })));
+    el.querySelector('#psave').onclick = (e) => act(e.target, async () => { await api(`/projects/${pid}/source/text`, { body: { text: el.querySelector('#paste').value } }); reload(); }, 'Text saved');
+    el.querySelector('#file').onchange = (e) => act(null, async () => { const fd = new FormData(); fd.append('file', e.target.files[0]); await api(`/projects/${pid}/source/text`, { body: fd }); reload(); }, 'Text uploaded');
+    return;
+  }
+  if (key === 'research') {
+    const r = p.research || {};
+    el.innerHTML = `${title}<p class="small">${esc(r.summary || 'Not researched yet.')}</p>
+      ${(r.notes_for_user || []).length ? `<div class="card" style="background:#2a2216"><b class="small">Notes for you</b><ul class="small">${r.notes_for_user.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
+      <label>Characters and how they should sound</label>
+      ${(r.characters || []).map((c, i) => `<div style="margin-bottom:8px"><b class="small">${esc(c.name)}</b> <span class="tiny muted">${esc([c.gender, c.age].filter(Boolean).join(', '))} — ${esc(c.description)}</span>
+        <textarea data-vb="${i}" style="min-height:50px">${esc(c.voice_brief)}</textarea></div>`).join('')}
+      <label>Narrator / announcer</label><textarea id="nb">${esc(r.narrator_brief)}</textarea>
+      <label>Music palette</label><textarea id="mp">${esc(r.music?.palette)}</textarea>
+      <label>Avoid (anachronisms)</label><input id="ma" value="${esc(r.music?.avoid)}">
+      ${(r.sources || []).length ? `<details><summary>${r.sources.length} sources</summary><ul class="small">${r.sources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul></details>` : ''}
+      <div style="margin-top:10px"><button class="primary" id="save">Save</button></div>`;
+    el.querySelector('#save').onclick = (e) => act(e.target, async () => {
+      const chars = (r.characters || []).map((c, i) => ({ ...c, voice_brief: el.querySelector(`[data-vb="${i}"]`).value }));
+      await api(`/projects/${pid}`, { method: 'PATCH', body: { research: { characters: chars, narrator_brief: el.querySelector('#nb').value, music: { ...r.music, palette: el.querySelector('#mp').value, avoid: el.querySelector('#ma').value } } } });
+      reload();
+    }, 'Saved');
+    return;
+  }
+  if (key === 'adapt') {
+    const edits = p.plan.edits || [], flags = p.plan.flags || [];
+    el.innerHTML = `${title}
+      ${flags.length ? `<div class="card" style="background:#2a2216"><b class="small">Notes for you</b><ul class="small">${flags.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></div>` : ''}
+      <p class="small">${edits.length} edit(s) made to the text:</p>
+      <ul class="small">${edits.map((e) => `<li>“${esc(e.original)}” → “${esc(e.replacement)}” ${e.reason ? `<span class="muted">(${esc(e.reason)})</span>` : ''}</li>`).join('')}</ul>
+      <p class="small">Edit any line, direction, sound effect or music cue in the studio. <a href="#/studio/${pid}">Open the script in the studio →</a></p>`;
+    return;
+  }
+  if (key === 'cast') return renderCast(el, title, d, m, reload);
+  if (['perform', 'sfx', 'music'].includes(key)) {
+    const track = { perform: 'voice', sfx: 'sfx', music: 'music' }[key];
+    const c = d.counts.filter((x) => x.track === track);
+    el.innerHTML = `${title}<p class="small">${c.map((x) => `${x.n} ${x.status}`).join(' · ') || 'Nothing generated yet.'}</p>
+      <p class="small"><a href="#/studio/${pid}">Listen and re-generate individual clips in the studio →</a></p>`;
+    return;
+  }
+  if (key === 'mix' || key === 'deliver') {
+    el.innerHTML = `${title}<p class="small">${d.renders.length ? `Latest mix: ${fmtTime(d.renders[0].duration_ms)}.` : 'Not mixed yet.'}</p>
+      <label>Email to</label><div class="row"><input id="em" class="grow" value="${esc(p.settings.email || '')}"><button id="send">Re-mix and email now</button></div>`;
+    el.querySelector('#send').onclick = (e) => act(e.target, async () => {
+      const email = el.querySelector('#em').value.trim();
+      await api(`/projects/${pid}`, { method: 'PATCH', body: { settings: { email } } });
+      await api(`/projects/${pid}/export`, { body: { email } });
+    }, 'Export started; you will get an email when it is done.');
+  }
+}
+
+async function renderCast(el, title, d, m, reload) {
+  const voices = await api('/voices');
+  const pid = d.project.id;
+  el.innerHTML = `${title}<p class="small muted">Pick any saved voice for a character, or design a new one from its description. Changing a voice re-records that character's lines.</p>
+    ${d.cast.map((c) => `<div class="cast-row" style="grid-template-columns:1fr">
+      <div class="row"><b>${esc(c.name)}</b><span class="tiny muted">${c.lines} lines</span>
+        ${c.voice_sample ? `<audio controls preload="none" src="${media(c.voice_sample)}" style="height:28px;flex:1"></audio>` : ''}</div>
+      <textarea data-brief="${c.id}" style="min-height:48px">${esc(c.voice_brief)}</textarea>
+      <div class="row"><select data-voice="${c.id}" class="grow"><option value="">— no voice —</option>${voices.map((v) => `<option value="${v.id}" ${v.id === c.voice_id ? 'selected' : ''}>${esc(v.name)} · ${esc(v.provider)}</option>`).join('')}</select>
+        <select data-prov="${c.id}" style="width:auto">${m.voiceProviders.filter((p) => p.design).map((p) => `<option value="${p.key}" ${p.key === d.project.settings.voiceProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label)}</option>`).join('')}</select>
+        <button class="sm" data-design="${c.id}">Design new voice</button></div>
+    </div>`).join('') || '<p class="muted">No cast yet.</p>'}`;
+  el.querySelectorAll('[data-voice]').forEach((s) => (s.onchange = () => act(null, async () => {
+    await api(`/characters/${s.dataset.voice}`, { method: 'PATCH', body: { voice_id: s.value ? Number(s.value) : null, rerecord: true, project_id: pid } });
+    reload();
+  }, 'Voice changed; re-recording this character\'s lines')));
+  el.querySelectorAll('[data-design]').forEach((b) => (b.onclick = () => act(b, async () => {
+    const cid = b.dataset.design;
+    await api(`/characters/${cid}/design`, { body: { provider: el.querySelector(`[data-prov="${cid}"]`).value, description: el.querySelector(`[data-brief="${cid}"]`).value } });
+    reload();
+  }, 'New voice designed. Choose it in the list to use it, or listen first.')));
+}
+
+// ------------------------------------------------------------------ voice library
+async function renderVoices() {
+  const [m, voices] = await Promise.all([meta(), api('/voices')]);
+  const provOpts = (f) => m.voiceProviders.filter(f).map((p) => `<option value="${p.key}" ${p.available ? '' : 'disabled'}>${esc(p.label)}${p.available ? '' : ` (needs ${p.needs})`}</option>`).join('');
+  app.innerHTML = `
+    <div class="card"><h1>Voice library</h1><p class="muted small">Every voice you design, clone or import is saved here and can be given to any character.</p>
+      <div class="grid2">
+        <div><h3>Design a voice from a description</h3>
+          <label>Provider</label><select id="dp">${provOpts((p) => p.design)}</select>
+          <label>Name</label><input id="dn" placeholder="e.g. Thundering Tory Judge">
+          <label>Description</label><textarea id="dd" placeholder="Booming, gravelly bass, 60s, upper-class 18th-century English, contemptuous and theatrical"></textarea>
+          <button class="primary" id="dgo" style="margin-top:8px">Design voice</button></div>
+        <div><h3>Clone a voice from recordings</h3>
+          <label>Provider</label><select id="cp">${provOpts((p) => p.clone)}</select>
+          <label>Name</label><input id="cn">
+          <label>Audio samples (clean speech, 10 seconds to a few minutes; only voices you have rights to)</label><input type="file" id="cf" multiple accept="audio/*">
+          <button id="cgo" style="margin-top:8px">Clone voice</button>
+          <h3 style="margin-top:16px">Import a stock or library voice</h3>
+          <div class="row"><select id="sp" style="width:auto">${provOpts((p) => p.stock)}</select><input id="sq" class="grow" placeholder="Search (optional)"><button id="sgo">Search</button></div>
+          <div id="stock" class="list small" style="max-height:240px;overflow:auto"></div></div>
+      </div></div>
+    <div class="grid3">${voices.map((v) => `<div class="voice-card"><div class="row"><b class="grow">${esc(v.name)}</b><span class="pill">${esc(v.provider)}</span></div>
+      <div class="tiny muted" style="margin-top:4px">${esc(v.origin)}${v.used_by ? ` · used by ${esc(v.used_by.join(', '))}` : ''}</div>
+      <div class="small" style="margin-top:6px">${esc(v.description.slice(0, 220))}</div>
+      ${v.sample_path ? `<audio controls preload="none" src="${media(v.sample_path)}"></audio>` : ''}
+      <div class="row" style="margin-top:6px"><input data-pt="${v.id}" class="grow" placeholder="Try a line…" style="padding:5px 8px;font-size:12px"><button class="sm" data-prev="${v.id}">Speak</button><button class="sm danger" data-del="${v.id}">Delete</button></div></div>`).join('')}</div>`;
+  const v = (i) => app.querySelector(`#${i}`);
+  v('dgo').onclick = (e) => act(e.target, async () => { await api('/voices/design', { body: { provider: v('dp').value, name: v('dn').value, description: v('dd').value } }); route(); }, 'Voice designed and saved');
+  v('cgo').onclick = (e) => act(e.target, async () => {
+    const fd = new FormData(); fd.append('provider', v('cp').value); fd.append('name', v('cn').value);
+    for (const f of v('cf').files) fd.append('files', f);
+    await api('/voices/clone', { body: fd }); route();
+  }, 'Voice cloned and saved');
+  v('sgo').onclick = (e) => act(e.target, async () => {
+    const list = await api(`/voices/stock?provider=${v('sp').value}&q=${encodeURIComponent(v('sq').value)}`);
+    v('stock').innerHTML = list.slice(0, 80).map((x, i) => `<div class="item"><span class="grow"><b>${esc(x.name)}</b> <span class="muted">${esc((x.description || '').slice(0, 100))}</span></span>${x.sample ? `<audio controls preload="none" src="${esc(x.sample)}" style="height:26px;width:140px"></audio>` : ''}<button class="sm" data-imp="${i}">Add</button></div>`).join('') || '<p class="muted">No results.</p>';
+    v('stock').querySelectorAll('[data-imp]').forEach((b) => (b.onclick = () => act(b, async () => {
+      const x = list[b.dataset.imp];
+      await api('/voices/import', { body: { provider: v('sp').value, provider_voice_id: x.id, name: x.name, description: x.description } }); route();
+    }, 'Added to your library')));
+  });
+  app.querySelectorAll('[data-prev]').forEach((b) => (b.onclick = () => act(b, async () => {
+    const r = await api(`/voices/${b.dataset.prev}/preview`, { body: { text: app.querySelector(`[data-pt="${b.dataset.prev}"]`).value || undefined } });
+    new Audio(media(r.sample_path)).play();
+  })));
+  app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => confirm('Delete this voice? Characters using it will need a new one.') && act(b, async () => { await api(`/voices/${b.dataset.del}`, { method: 'DELETE' }); route(); })));
+}
+
+// ------------------------------------------------------------------ character bank
+async function renderCharacters() {
+  const [chars, voices] = await Promise.all([api('/characters'), api('/voices')]);
+  const works = [...new Set(chars.map((c) => c.work))];
+  app.innerHTML = `<div class="card"><h1>Character bank</h1><p class="muted small">Characters keep their voice across productions. When a new production has a character with the same name from the same work, its saved voice is reused.</p>
+    <div class="row"><input id="nn" placeholder="Name" style="max-width:200px"><input id="nw" placeholder="Work (optional)" style="max-width:240px"><input id="nb" class="grow" placeholder="How they should sound"><button id="add">Add character</button></div></div>
+    ${works.map((w) => `<div class="card"><h3>${esc(w || 'General')}</h3>
+      ${chars.filter((c) => c.work === w).map((c) => `<div class="cast-row">
+        <b>${esc(c.name)}</b>
+        <input data-brief="${c.id}" value="${esc(c.voice_brief)}" placeholder="Voice description">
+        <select data-voice="${c.id}"><option value="">— no voice —</option>${voices.map((v) => `<option value="${v.id}" ${v.id === c.voice_id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
+        <div class="row" style="gap:6px">${c.voice_sample ? `<button class="sm" data-play="${esc(c.voice_sample)}">▶</button>` : ''}<button class="sm danger" data-del="${c.id}">✕</button></div>
+      </div>`).join('')}</div>`).join('')}`;
+  const v = (i) => app.querySelector(`#${i}`);
+  v('add').onclick = (e) => act(e.target, async () => { await api('/characters', { body: { name: v('nn').value, work: v('nw').value, voice_brief: v('nb').value } }); route(); });
+  app.querySelectorAll('[data-voice]').forEach((s) => (s.onchange = () => act(null, () => api(`/characters/${s.dataset.voice}`, { method: 'PATCH', body: { voice_id: s.value ? Number(s.value) : null } }), 'Saved')));
+  app.querySelectorAll('[data-brief]').forEach((s) => (s.onchange = () => act(null, () => api(`/characters/${s.dataset.brief}`, { method: 'PATCH', body: { voice_brief: s.value } }), 'Saved')));
+  app.querySelectorAll('[data-play]').forEach((b) => (b.onclick = () => new Audio(media(b.dataset.play)).play()));
+  app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => confirm('Remove this character from the bank?') && act(b, async () => { await api(`/characters/${b.dataset.del}`, { method: 'DELETE' }); route(); })));
+}

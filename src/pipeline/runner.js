@@ -1,0 +1,112 @@
+// Drives a project through its steps. Each step is "auto" (runs and moves on)
+// or "manual" (runs a draft, then waits for you to review, edit and approve).
+import { q, one, many, log } from '../db.js';
+import { enqueue, register } from '../jobs.js';
+import { STEP_DEFS, stepsFor } from './steps.js';
+
+export async function initSteps(projectId, kind, modes = {}) {
+  const keys = stepsFor(kind);
+  for (let i = 0; i < keys.length; i++) {
+    await q(`INSERT INTO steps (project_id, key, ord, mode) VALUES ($1,$2,$3,$4)
+             ON CONFLICT (project_id, key) DO UPDATE SET ord=EXCLUDED.ord`, [projectId, keys[i], i, modes[keys[i]] || 'auto']);
+  }
+}
+
+export async function advance(projectId) {
+  const p = await one('SELECT status FROM projects WHERE id=$1', [projectId]);
+  if (!p || p.status === 'paused') return;
+  const steps = await many('SELECT * FROM steps WHERE project_id=$1 ORDER BY ord', [projectId]);
+  const next = steps.find((s) => !['done', 'skipped'].includes(s.status));
+  if (!next) {
+    await q(`UPDATE projects SET status='done', updated_at=now() WHERE id=$1`, [projectId]);
+    return log(projectId, 'All steps finished.');
+  }
+  if (next.status === 'pending') {
+    await q(`UPDATE steps SET status='queued', error=NULL, message='Queued', progress=0 WHERE project_id=$1 AND key=$2`, [projectId, next.key]);
+    await q(`UPDATE projects SET status='running', updated_at=now() WHERE id=$1`, [projectId]);
+    await enqueue('step', { projectId, key: next.key, maxAttempts: 2 }, { projectId });
+  } else if (next.status === 'review') {
+    await q(`UPDATE projects SET status='waiting', updated_at=now() WHERE id=$1`, [projectId]);
+  } else if (next.status === 'failed') {
+    await q(`UPDATE projects SET status='failed', updated_at=now() WHERE id=$1`, [projectId]);
+  }
+}
+
+export async function setStep(projectId, key, fields) {
+  const cols = Object.keys(fields);
+  await q(`UPDATE steps SET ${cols.map((c, i) => `${c}=$${i + 3}`).join(', ')} WHERE project_id=$1 AND key=$2`,
+    [projectId, key, ...cols.map((c) => fields[c])]);
+}
+
+export async function completeStep(projectId, key, message = 'Done') {
+  const s = await one('SELECT mode, status FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
+  if (!s || !['running', 'queued'].includes(s.status)) return;
+  if (s.mode === 'manual') {
+    await setStep(projectId, key, { status: 'review', progress: 1, message: `${message} — waiting for your review`, finished_at: new Date() });
+    await q(`UPDATE projects SET status='waiting', updated_at=now() WHERE id=$1`, [projectId]);
+    await log(projectId, `${STEP_DEFS[key].label}: ready for your review.`);
+  } else {
+    await setStep(projectId, key, { status: 'done', progress: 1, message, finished_at: new Date() });
+    await log(projectId, `${STEP_DEFS[key].label}: ${message}`);
+    await advance(projectId);
+  }
+}
+
+export async function failStep(projectId, key, err) {
+  await setStep(projectId, key, { status: 'failed', error: String(err.message || err).slice(0, 2000), message: 'Failed' });
+  await q(`UPDATE projects SET status='failed', updated_at=now() WHERE id=$1`, [projectId]);
+  await log(projectId, `${STEP_DEFS[key]?.label || key} failed: ${err.message || err}`, 'error');
+}
+
+export async function approve(projectId, key) {
+  const s = await one('SELECT status FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
+  if (s?.status !== 'review') throw new Error('that step is not waiting for review');
+  await setStep(projectId, key, { status: 'done', message: 'Approved' });
+  await advance(projectId);
+}
+
+// Run a step again, and everything after it.
+export async function rerunFrom(projectId, key) {
+  const s = await one('SELECT ord FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
+  if (!s) throw new Error('no such step');
+  await q(`UPDATE steps SET status='pending', progress=0, message='', error=NULL WHERE project_id=$1 AND ord >= $2`, [projectId, s.ord]);
+  await q(`UPDATE projects SET status='running' WHERE id=$1`, [projectId]);
+  await advance(projectId);
+}
+
+// Called after each clip job. Finishes the step once all of its clips are settled.
+export async function settleFanout(projectId, key) {
+  const def = STEP_DEFS[key];
+  const s = await one('SELECT status FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
+  if (!s || s.status !== 'running') return;
+  const c = await one(`SELECT count(*) FILTER (WHERE status IN ('pending','generating'))::int AS open,
+                              count(*) FILTER (WHERE status='failed')::int AS failed, count(*)::int AS total
+                       FROM clips WHERE project_id=$1 AND track = ANY($2)`, [projectId, def.tracks]);
+  await setStep(projectId, key, { progress: c.total ? (c.total - c.open) / c.total : 1, message: `${c.total - c.open} of ${c.total} generated${c.failed ? `, ${c.failed} failed` : ''}` });
+  if (c.open > 0) return;
+  // Claim completion once: several clip jobs can finish at the same moment.
+  const claimed = await one(`UPDATE steps SET message='finishing' WHERE project_id=$1 AND key=$2 AND status='running' AND message <> 'finishing' RETURNING key`, [projectId, key]);
+  if (!claimed) return;
+  if (c.failed && c.failed > Math.max(2, c.total * 0.1)) {
+    return failStep(projectId, key, new Error(`${c.failed} of ${c.total} clips failed to generate. Open the studio to see why, then retry.`));
+  }
+  if (c.failed) await log(projectId, `${c.failed} clip(s) failed and are left out until regenerated in the studio.`, 'warn');
+  await completeStep(projectId, key, `${c.total - c.failed} clips generated`);
+}
+
+register('step', async ({ projectId, key }) => {
+  const def = STEP_DEFS[key];
+  const project = await one('SELECT * FROM projects WHERE id=$1', [projectId]);
+  if (!project || project.status === 'paused') return;
+  await setStep(projectId, key, { status: 'running', started_at: new Date(), message: 'Working…', error: null });
+  await log(projectId, `${def.label}: started.`);
+  const progress = (frac, message) => setStep(projectId, key, { progress: frac, message });
+  const result = await def.run({ project, progress, log: (m, l) => log(projectId, m, l) });
+  if (result && 'fanout' in result) {
+    if (!result.fanout) return completeStep(projectId, key, result.message || 'Nothing to generate');
+    await setStep(projectId, key, { message: `Generating ${result.fanout} clips…` });
+    return settleFanout(projectId, key); // in case every clip was already done
+  }
+  await completeStep(projectId, key, result?.message || 'Done');
+});
+register('step:failed', async ({ projectId, key }, err) => failStep(projectId, key, err));
