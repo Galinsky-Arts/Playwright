@@ -56,10 +56,18 @@ export async function searchAll(query) {
 
 export async function fetchText(cand) {
   if (cand.origin === 'gutenberg') {
-    const urls = [cand.textUrl, `https://www.gutenberg.org/cache/epub/${cand.id}/pg${cand.id}.txt`, `https://www.gutenberg.org/files/${cand.id}/${cand.id}.txt`].filter(Boolean);
-    for (const u of urls) {
-      const r = await fetch(u, { headers: UA, redirect: 'follow' });
-      if (r.ok) return stripGutenberg(await r.text());
+    const id = String(cand.id);
+    const nested = id.length > 1 ? `${id.slice(0, -1).split('').join('/')}/${id}` : `0/${id}`;
+    // gutenberg.org can refuse cloud servers, so fall back to official mirrors.
+    const urls = [cand.textUrl, `https://www.gutenberg.org/cache/epub/${id}/pg${id}.txt`,
+      `https://aleph.pglaf.org/cache/epub/${id}/pg${id}.txt`, `https://gutenberg.pglaf.org/cache/epub/${id}/pg${id}.txt`,
+      `https://aleph.pglaf.org/${nested}/${id}.txt`, `https://aleph.pglaf.org/${nested}/${id}-0.txt`,
+      `https://mirrors.xmission.com/gutenberg/${nested}/${id}.txt`, `https://mirrors.xmission.com/gutenberg/${nested}/${id}-0.txt`].filter(Boolean);
+    for (const u of [...new Set(urls)]) {
+      try {
+        const r = await fetch(u, { headers: UA, redirect: 'follow', signal: AbortSignal.timeout(30000) });
+        if (r.ok) { const t = await r.text(); if (!/<html/i.test(t.slice(0, 500))) return stripGutenberg(t); }
+      } catch { /* try the next mirror */ }
     }
     throw new Error(`could not download Gutenberg #${cand.id}`);
   }

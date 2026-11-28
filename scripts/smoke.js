@@ -14,6 +14,9 @@ async function check(name, fn) {
 }
 
 await check('wikisource search', async () => { const r = await (await import('../src/sources.js')).searchWikisource('The Group Warren'); return r.slice(0, 3).map((x) => x.title).join(' | '); });
+await check('gutenberg mirrors: download #29224', async () => { const t = await fetchText({ origin: 'gutenberg', id: 29224 }); return `${t.length} chars; has "N----": ${t.includes('N----')}`; });
+await check('internet archive search', async () => { const r = await (await import('../src/sources.js')).searchArchive('The Group Mercy Otis Warren'); return `${r.length} results: ${r.slice(0, 2).map((x) => x.title).join(' | ')}`; });
+await check('wikisource fetch "The Group (Warren)"', async () => { const t = await fetchText({ origin: 'wikisource', title: 'The Group (Warren)', url: 'https://en.wikisource.org/wiki/The_Group_(Warren)' }); return `${t.length} chars; sample: ${t.slice(200, 320).replace(/\s+/g, ' ')}`; });
 await check('gutenberg search + fetch "The Group"', async () => {
   const c = (await searchGutenberg('The Group Warren'))[0];
   const t = await fetchText(c);
