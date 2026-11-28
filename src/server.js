@@ -82,6 +82,21 @@ if (process.env.BOOT_PROJECT) {
   } catch (e) { console.error('BOOT_PROJECT failed:', e.message); }
 }
 
+// BOOT_RERUN='{"projectId":1,"step":"adapt","once":"some-token"}' re-runs a step once per token
+// (for operators without HTTP access to the app).
+if (process.env.BOOT_RERUN) {
+  try {
+    const b = JSON.parse(process.env.BOOT_RERUN);
+    const tag = `Operator re-run (${b.once}) from step "${b.step}".`;
+    if (!(await one('SELECT 1 FROM events WHERE project_id=$1 AND message=$2', [b.projectId, tag]))) {
+      const { log } = await import('./db.js');
+      const { rerunFrom } = await import('./pipeline/runner.js');
+      await log(b.projectId, tag);
+      await rerunFrom(b.projectId, b.step);
+    }
+  } catch (e) { console.error('BOOT_RERUN failed:', e.message); }
+}
+
 startWorker();
 keepAwake();
 app.listen(config.port, () => console.log(`Playwright listening on ${config.port}`));

@@ -240,17 +240,16 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     if (ch.voice_id && s.reuseBankVoices !== false) { reused++; continue; }
     const brief = P.voiceDesignBrief({ name, work, prof: { ...prof, voice_brief: ch.voice_brief || prof.voice_brief }, intensity: s.intensity, isNarrator, research, kind: project.kind });
     try {
-      const d = await gen.designVoice(s.voiceProvider, { name: `${name} (${work})`.slice(0, 80), description: brief, previewText: P.previewLine(name, research, project) });
+      const d = await designWithFallbacks(s.voiceProvider, { name, work, brief, prof, isNarrator, previewText: P.previewLine(name, research, project), log });
       const { save: saveBlob } = await import('../storage.js');
       const sample = d.sample ? await saveBlob('voices', d.sampleExt || 'mp3', d.sample) : null;
       const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, gender, age, sample_path, origin, tags)
-                           VALUES ($1,$2,$3,$4,$5,$6,$7,'designed',$8) RETURNING id`,
-        [`${name} — ${work}`.slice(0, 120), s.voiceProvider, d.providerVoiceId, brief, prof.gender || null, prof.age || null, sample, [work, project.kind].filter(Boolean)]);
+                           VALUES ($1,$2,$3,$4,$5,$6,$7,$9,$8) RETURNING id`,
+        [`${name} — ${work}`.slice(0, 120), s.voiceProvider, d.providerVoiceId, brief, prof.gender || null, prof.age || null, sample, [work, project.kind].filter(Boolean), d.stock ? 'stock' : 'designed']);
       await q('UPDATE characters SET voice_id=$2, updated_at=now() WHERE id=$1', [ch.id, v.id]);
       designed++;
     } catch (e) {
-      if (e.permanent) throw e;
-      await log(`Could not design a voice for ${name}: ${e.message}`, 'warn');
+      await log(`Could not get a voice for ${name}: ${e.message}`, 'warn');
       throw e;
     }
   }
@@ -282,3 +281,22 @@ STEP_DEFS.mix.run = async ({ project, progress }) => {
 STEP_DEFS.deliver.run = async ({ project }) => deliver(await reload(project.id));
 
 const fmt = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 3600) ? `${Math.floor(s / 3600)}h ` : ''}${Math.floor((s % 3600) / 60)}m ${s % 60}s`; };
+
+// Voice design can be refused by a provider's content filter (a villain's description,
+// for example). Retry with a plain description of only the sound, then use a stock voice.
+const STOCK = { male: ['George', 'Brian', 'Daniel', 'Roger', 'Bill', 'Callum', 'Eric', 'Chris', 'Will', 'Liam', 'Charlie'], female: ['Charlotte', 'Alice', 'Matilda', 'Sarah', 'Laura', 'Lily', 'Jessica', 'Aria', 'Rachel'] };
+async function designWithFallbacks(provider, { name, work, brief, prof, isNarrator, previewText, log }) {
+  const label = `${name} (${work})`.slice(0, 80);
+  try { return await gen.designVoice(provider, { name: label, description: brief, previewText }); }
+  catch (e) {
+    if (!/content|policy|flagged|moderat|422|400/i.test(e.message)) throw e;
+    await log(`The voice description for ${name} was refused by the provider's content filter; retrying with a plain description.`, 'warn');
+  }
+  const plain = `A ${prof.age || 'mature'} ${prof.gender || ''} voice, clear and expressive, with a theatrical, resonant delivery suited to classic radio drama. ${isNarrator ? 'Authoritative announcer.' : ''}`.replace(/\s+/g, ' ');
+  try { return await gen.designVoice(provider, { name: label, description: plain, previewText: 'Good evening. Listen closely, for I have a great deal to tell you.' }); }
+  catch (e) { await log(`Plain description for ${name} failed too (${e.message.slice(0, 120)}); using a stock voice.`, 'warn'); }
+  if (provider !== 'fal_elevenlabs') throw new Error(`no voice could be designed for ${name}`);
+  const pool = /female|woman|lady|girl/i.test(`${prof.gender} ${name}`) ? STOCK.female : STOCK.male;
+  const pick = pool[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % pool.length];
+  return { providerVoiceId: pick, sample: null, sampleExt: 'mp3', stock: true };
+}

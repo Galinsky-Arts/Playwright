@@ -107,7 +107,7 @@ Rules:
 - Split long speeches into several consecutive "line" cues for the same character at natural breath points (each under about 600 characters).
 - Stage directions become sound effects, a short announcer line, or delivery notes — never read stage directions aloud verbatim. Use the announcer sparingly: an opening introduction, scene settings, and only what a listener cannot infer.
 - Give every line a short, actable "direction" (e.g. "seething, through clenched teeth") and an "emotion".
-- Character names must match the cast list exactly; use "Announcer" for narration.
+- Use the cast-list name for every character on it (match exactly). A speaking character missing from the cast list keeps their own name from the speech heading (never reassign their lines to someone else). Use "Announcer" for narration.
 - Music cues: "theme" (opening/closing), "transition" (between scenes, 5–12 s), "bed" (quiet underscore for a scene), "sting" (2–4 s dramatic punctuation). Write each music prompt for an instrumental generator, naming period-correct instruments and mood, never anachronistic styles.
 - Sound effects: a vivid, specific description for a sound-effect generator; "placement" foreground (plays, then dialogue continues) or background (ambience under dialogue).
 - Put anything the client should know (e.g. an instruction that conflicts with the scholarship) in "flags".`;
