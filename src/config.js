@@ -11,7 +11,7 @@ export const config = {
   jobConcurrency: Number(env.JOB_CONCURRENCY || 4),
   // Language models (Anthropic)
   anthropicKey: env.ANTHROPIC_API_KEY,
-  llmModel: env.LLM_MODEL || 'claude-sonnet-5-5',
+  llmModel: env.LLM_MODEL || 'claude-opus-5-5',
   researchModel: env.RESEARCH_MODEL || env.LLM_MODEL || 'claude-opus-5-5',
   // Audio providers
   minimaxKey: env.MINIMAX_API_KEY,

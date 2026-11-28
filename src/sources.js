@@ -3,7 +3,29 @@ import { fetchJson } from './providers/http.js';
 
 const UA = { 'User-Agent': 'PlaywrightStudio/0.1 (audio drama tool)' };
 
+// Gutendex is the friendliest API, but it sits behind a bot check that can block
+// servers; Project Gutenberg's own search page is the fallback.
 export async function searchGutenberg(query) {
+  try { return await searchGutendex(query); }
+  catch (e) { console.warn('Gutendex failed, using gutenberg.org search:', e.message.slice(0, 80)); return searchGutenbergSite(query); }
+}
+
+async function searchGutenbergSite(query) {
+  const r = await fetch(`https://www.gutenberg.org/ebooks/search/?query=${encodeURIComponent(query)}`, { headers: UA });
+  if (!r.ok) throw new Error(`gutenberg.org search ${r.status}`);
+  const html = await r.text();
+  const out = [];
+  for (const m of html.matchAll(/<li class="booklink">([\s\S]*?)<\/li>/g)) {
+    const id = m[1].match(/href="\/ebooks\/(\d+)"/)?.[1];
+    if (!id) continue;
+    const title = (m[1].match(/<span class="title">([\s\S]*?)<\/span>/)?.[1] || '').replace(/<[^>]+>/g, '').trim();
+    const author = (m[1].match(/<span class="subtitle">([\s\S]*?)<\/span>/)?.[1] || '').replace(/<[^>]+>/g, '').trim();
+    out.push({ origin: 'gutenberg', id: Number(id), title: htmlToText(title), author: htmlToText(author), url: `https://www.gutenberg.org/ebooks/${id}`, textUrl: `https://www.gutenberg.org/cache/epub/${id}/pg${id}.txt` });
+  }
+  return out.slice(0, 10);
+}
+
+async function searchGutendex(query) {
   const j = await fetchJson(`https://gutendex.com/books?search=${encodeURIComponent(query)}`, { headers: UA }, 'Gutendex');
   return (j.results || []).slice(0, 10).map((b) => ({
     origin: 'gutenberg', id: b.id, title: b.title,

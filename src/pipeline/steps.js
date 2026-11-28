@@ -28,7 +28,7 @@ export const stepsFor = (kind) => (kind === 'audiobook'
   : ['brief', 'source', 'research', 'adapt', 'cast', 'perform', 'sfx', 'music', 'mix', 'deliver']);
 
 export function defaultSettings(kind) {
-  const voiceProvider = ['minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].find(voiceAvailable) || 'minimax';
+  const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
   return {
     voiceProvider,
     musicProvider: 'fal_elevenlabs_music',
@@ -120,7 +120,6 @@ async function adaptRadioPlay({ project, progress, log }) {
       system: P.ADAPT_SYSTEM,
       prompt: P.adaptPrompt(project, pieces[i], i, pieces.length, cues.slice(-6)),
       schema: P.ADAPT_SCHEMA,
-      maxTokens: 48000,
       fake: () => P.fakeAdapt(i, pieces.length),
     });
     cues.push(...out.cues); edits.push(...(out.edits || [])); flags.push(...(out.flags || []));
