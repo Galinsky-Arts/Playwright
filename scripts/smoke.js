@@ -1,0 +1,37 @@
+// Quick live check of every configured provider. Run: node scripts/smoke.js
+// Uses tiny requests so it costs almost nothing.
+import { config } from '../src/config.js';
+import * as llm from '../src/providers/anthropic.js';
+import * as voices from '../src/providers/voices.js';
+import * as scape from '../src/providers/soundscape.js';
+import { searchGutenberg, fetchText } from '../src/sources.js';
+
+const results = [];
+async function check(name, fn) {
+  const t = Date.now();
+  try { const info = await fn(); results.push(`OK   ${name} (${Date.now() - t} ms) ${info || ''}`); }
+  catch (e) { results.push(`FAIL ${name}: ${e.message.slice(0, 400)}`); }
+}
+
+await check('gutenberg search + fetch "The Group"', async () => {
+  const c = (await searchGutenberg('The Group Warren'))[0];
+  const t = await fetchText(c);
+  return `#${c.id} ${c.title} ${t.length} chars; has "N----": ${t.includes('N----')}`;
+});
+if (config.anthropicKey) {
+  await check(`anthropic structured (${config.llmModel})`, async () => JSON.stringify(await llm.structured({ system: 'Test.', prompt: 'Say hi.', schema: { type: 'object', properties: { hi: { type: 'string' } }, required: ['hi'] }, maxTokens: 200 })));
+  await check(`anthropic web research (${config.researchModel})`, async () => { const r = await llm.research({ system: 'Be brief.', prompt: 'In one sentence: who was Mercy Otis Warren?', maxUses: 1 }); return `${r.text.slice(0, 80)}… sources=${r.sources.length}`; });
+}
+if (config.minimaxKey) {
+  let sys;
+  await check('minimax list voices', async () => { const l = await voices.listStock('minimax'); sys = l[0]?.id; return `${l.length} voices, first ${sys}`; });
+  if (sys) await check('minimax speak (emotion angry)', async () => `${(await voices.speak({ provider: 'minimax', provider_voice_id: sys }, { text: 'Then let them die!', emotion: 'angry' })).buffer.length} bytes`);
+  if (process.argv.includes('--design')) await check('minimax voice design', async () => { const d = await voices.design('minimax', { name: 'Smoke test', description: 'An old, gravelly, booming male voice, theatrical.' }); return `${d.providerVoiceId} sample ${d.sample?.length} bytes`; });
+}
+if (config.falKey) {
+  await check('fal sound effect (2 s)', async () => `${(await scape.sfx('fal_elevenlabs_sfx', { prompt: 'a heavy wooden door slams', seconds: 2 })).buffer.length} bytes`);
+  await check('fal ElevenLabs TTS', async () => `${(await voices.speak({ provider: 'fal_elevenlabs', provider_voice_id: 'Brian' }, { text: 'Good evening.' })).buffer.length} bytes`);
+  if (process.argv.includes('--music')) await check('fal music (8 s)', async () => `${(await scape.music('fal_elevenlabs_music', { prompt: 'fife and drum march, 1770s', seconds: 8 })).buffer.length} bytes`);
+}
+console.log(`\n==== SMOKE RESULTS ====\n${results.join('\n')}\n=======================`);
+process.exit(0);
