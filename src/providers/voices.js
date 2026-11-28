@@ -177,9 +177,23 @@ export async function speak(voice, line) {
     return { buffer: buf, ext: 'mp3' };
   }
   if (voice.provider === 'fal_elevenlabs') {
+    const model = process.env.FAL_TTS_MODEL || 'fal-ai/elevenlabs/tts/eleven-v3';
     const tagged = line.direction ? `[${line.direction}] ${text}` : text;
-    const out = await runFal(process.env.FAL_TTS_MODEL || 'fal-ai/elevenlabs/tts/eleven-v3', { text: tagged, voice: voice.provider_voice_id });
-    return { buffer: await fetchBuffer(audioUrl(out)), ext: 'mp3' };
+    try {
+      const out = await runFal(model, { text: tagged, voice: voice.provider_voice_id });
+      return { buffer: await fetchBuffer(audioUrl(out)), ext: 'mp3' };
+    } catch (e) {
+      if (!/content_policy/.test(e.message)) throw e;
+      // fal.ai's content filter can refuse period dialogue; the delivery note is often the trigger.
+      try {
+        const out = await runFal(model, { text, voice: voice.provider_voice_id });
+        return { buffer: await fetchBuffer(audioUrl(out)), ext: 'mp3' };
+      } catch (e2) {
+        if (!/content_policy/.test(e2.message)) throw e2;
+        const cats = (e2.message.match(/"categories":\[([^\]]*)\]/) || [])[1] || '';
+        throw Object.assign(new Error(`fal.ai's content filter refused this line${cats ? ` (${cats.replace(/"/g, '')})` : ''}. Reword it, or give this character a voice from another provider (MiniMax, Fish Audio or ElevenLabs direct), which don't use that filter.`), { permanent: true });
+      }
+    }
   }
   throw new Error(`unknown voice provider ${voice.provider}`);
 }
