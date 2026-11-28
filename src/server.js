@@ -63,6 +63,25 @@ function keepAwake() {
 }
 
 await migrate();
+
+// BOOT_PROJECT='{"kind":"radio_play","prompt":"..."}' starts that production once
+// (skipped if a production with the same request already exists).
+if (process.env.BOOT_PROJECT) {
+  try {
+    const b = JSON.parse(process.env.BOOT_PROJECT);
+    const exists = await one('SELECT id FROM projects WHERE prompt=$1', [b.prompt]);
+    if (!exists) {
+      const { defaultSettings } = await import('./pipeline/steps.js');
+      const { initSteps, advance } = await import('./pipeline/runner.js');
+      const p = await one('INSERT INTO projects (kind, prompt, title, settings) VALUES ($1,$2,$3,$4) RETURNING id',
+        [b.kind, b.prompt, b.title || 'Untitled', { ...defaultSettings(b.kind), ...(b.settings || {}) }]);
+      await initSteps(p.id, b.kind, b.modes || {});
+      await advance(p.id);
+      console.log(`Boot production ${p.id} started.`);
+    }
+  } catch (e) { console.error('BOOT_PROJECT failed:', e.message); }
+}
+
 startWorker();
 keepAwake();
 app.listen(config.port, () => console.log(`Playwright listening on ${config.port}`));

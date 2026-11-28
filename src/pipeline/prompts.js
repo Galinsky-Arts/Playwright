@@ -25,6 +25,7 @@ export const BRIEF_SCHEMA = {
     title: { type: 'string', description: 'Title of the work' },
     author: { type: 'string' },
     search_query: { type: 'string', description: 'Short query to find the text in public-domain libraries, e.g. "The Group Warren"' },
+    gutenberg_id: { type: 'integer', description: 'Project Gutenberg ebook number of this work if you know it confidently, else 0' },
     genre: { type: 'string' },
     summary: { type: 'string', description: 'One sentence: what we are making' },
     edit_instructions: { type: 'array', items: { type: 'string' } },

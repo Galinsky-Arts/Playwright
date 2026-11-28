@@ -74,6 +74,10 @@ STEP_DEFS.source.run = async ({ project, progress, log }) => {
   const queries = [brief.search_query, [brief.title, brief.author].filter(Boolean).join(' '), brief.title].filter(Boolean);
   let cands = [];
   for (const qy of [...new Set(queries)]) { cands = await searchAll(qy); if (cands.length) break; }
+  // Gutenberg's search can refuse cloud servers; try the ebook number the brief suggested.
+  if (brief.gutenberg_id > 0 && !cands.some((c) => c.origin === 'gutenberg' && c.id === brief.gutenberg_id)) {
+    cands.unshift({ origin: 'gutenberg', id: brief.gutenberg_id, title: `${brief.title} (Project Gutenberg #${brief.gutenberg_id}, number suggested from memory; check the text)`, author: brief.author || '', url: `https://www.gutenberg.org/ebooks/${brief.gutenberg_id}` });
+  }
   if (!cands.length) throw Object.assign(new Error(`No public-domain text found for "${queries[0]}". Paste or upload the text on the project page, then run this step again.`), { permanent: true });
   await progress(0.3, `Found ${cands.length} candidate editions`);
   const pick = await gen.structured({
@@ -86,6 +90,8 @@ STEP_DEFS.source.run = async ({ project, progress, log }) => {
     try {
       const text = await fetchText(c);
       if (text.length < 1500) { await log(`${c.title} (${c.origin}) was too short; trying the next one.`, 'warn'); continue; }
+      const key = (brief.title || '').toLowerCase().replace(/^(the|a|an)\s+/, '').split(/\W+/).filter((w) => w.length > 2);
+      if (key.length && !key.some((w) => text.slice(0, 6000).toLowerCase().includes(w))) { await log(`${c.title} (${c.origin}) does not look like "${brief.title}"; trying the next one.`, 'warn'); continue; }
       await save(project.id, 'source', { ...c, text, candidates: cands, reason: pick.reason });
       return { message: `${c.title} — ${c.origin} (${text.length.toLocaleString()} characters)` };
     } catch (e) { await log(`Could not download ${c.title} from ${c.origin}: ${e.message}`, 'warn'); }
