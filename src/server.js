@@ -66,3 +66,9 @@ await migrate();
 startWorker();
 keepAwake();
 app.listen(config.port, () => console.log(`Playwright listening on ${config.port}`));
+
+// SMOKE_ON_BOOT="--design --music" runs the live provider check once; results go to the logs.
+if (process.env.SMOKE_ON_BOOT) {
+  const { spawn } = await import('node:child_process');
+  spawn(process.execPath, ['scripts/smoke.js', ...process.env.SMOKE_ON_BOOT.split(/\s+/).filter(Boolean)], { stdio: 'inherit' });
+}
