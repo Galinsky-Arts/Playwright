@@ -174,6 +174,7 @@ if (process.env.DIAG_PROJECT) {
 
 await startWorker();
 { const { startGc } = await import('./gc.js'); startGc(); }
+{ const { catchUpMethods } = await import('./methods.js'); catchUpMethods().catch((e) => console.error('method catch-up failed:', e.message)); }
 keepAwake();
 app.listen(config.port, () => console.log(`Playwright listening on ${config.port}`));
 

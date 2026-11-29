@@ -46,6 +46,7 @@ export async function systematize(methodId) {
   const m = await one('SELECT * FROM methods WHERE id=$1', [methodId]);
   if (!m) return;
   await q(`UPDATE methods SET status='systematizing', error=NULL, updated_at=now() WHERE id=$1`, [methodId]);
+  console.log(`method ${methodId} (${m.playwright}): building its writing process`);
   const process = await gen.structured({
     system: 'You turn a playwright\'s own account of their working method into an explicit, step-by-step process that a writer can follow mechanically and reproduce. Stay faithful: use only what the method says (and its stated sources); never fill gaps with generic writing advice. Where the method is silent, say so in "gaps".',
     prompt: `Playwright: ${m.playwright}\nTitle: ${m.title}\nSources: ${m.sources || '(not given)'}\n\nThe method, as written in the archive:\n"""\n${m.body}\n"""\n\nSystematise it.`,
@@ -53,13 +54,27 @@ export async function systematize(methodId) {
     fake: () => ({ summary: `Test method of ${m.playwright}`, core_principles: ['Conflict first'], stages: [{ name: 'Premise', purpose: 'Find the question', instructions: 'State the dramatic question', output: 'One sentence' }], structure_rules: ['Three acts'], scene_rules: ['Every scene turns'], dialogue_rules: ['Short lines'], revision_checklist: ['Does every scene turn?'], avoid: ['Exposition'], best_for: 'Anything', gaps: [] }),
   });
   await q(`UPDATE methods SET process=$2, status='ready', body_hash=$3, updated_at=now() WHERE id=$1`, [methodId, process, hashBody(m.body)]);
+  console.log(`method ${methodId} (${m.playwright}): process ready, ${process.stages?.length || 0} stages, ${process.revision_checklist?.length || 0} revision checks`);
   return process;
 }
 
 register('systematize', async ({ methodId }) => { await systematize(methodId); });
 register('systematize:failed', async ({ methodId }, err) => {
+  console.error(`method ${methodId}: building its process failed: ${err.message}`);
   await q(`UPDATE methods SET status='failed', error=$2 WHERE id=$1`, [methodId, String(err.message).slice(0, 1000)]);
 });
+// At boot: report the archive, and queue any method whose process was never built
+// (or was interrupted), so every saved method is implemented without anyone asking.
+export async function catchUpMethods() {
+  const rows = await many(`SELECT id, playwright, status FROM methods ORDER BY id`);
+  const by = rows.reduce((a, r) => ({ ...a, [r.status]: (a[r.status] || 0) + 1 }), {});
+  console.log(`method archive: ${rows.length} method(s) ${JSON.stringify(by)}`);
+  const pending = await many(`SELECT m.id FROM methods m WHERE (m.status IN ('new','systematizing') OR (m.status='failed' AND m.updated_at < now() - interval '1 hour'))
+                               AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type='systematize' AND j.status IN ('queued','running') AND (j.payload->>'methodId')::bigint = m.id)`);
+  for (const r of pending) { await q(`UPDATE methods SET status='new', updated_at=now() WHERE id=$1`, [r.id]); await queueSystematize(r.id); }
+  if (pending.length) console.log(`method archive: queued ${pending.length} method(s) to build their processes`);
+}
+
 export const queueSystematize = (methodId) => enqueue('systematize', { methodId, maxAttempts: 2 });
 
 // ------------------------------------------------------------------ suggest
