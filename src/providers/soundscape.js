@@ -206,6 +206,8 @@ async function murekaRequest(method, urlPath, json) {
   if (!res.ok) {
     const e = new Error(`Mureka ${res.status}: ${(data.error && data.error.message) || data.message || text.slice(0, 300)}`);
     if (res.status >= 400 && res.status < 500 && res.status !== 429) e.permanent = true;
+    // Out of credit is not a busy signal: stop instead of retrying.
+    if (/quota|billing|insufficient|balance/i.test(e.message)) { e.permanent = true; e.outOfCredit = true; }
     throw e;
   }
   return data;
@@ -228,7 +230,7 @@ export function murekaMusic(args) {
   const run = murekaChain.then(async () => {
     for (let i = 0; ; i++) {
       try { return await murekaMusicOnce(args); } catch (e) {
-        if (!/\b429\b/.test(e.message) || i >= 8) throw e;
+        if (e.outOfCredit || !/\b429\b/.test(e.message) || i >= 8) throw e;
         await new Promise((r) => setTimeout(r, Math.min(90000, 10000 * 2 ** i)));
       }
     }
