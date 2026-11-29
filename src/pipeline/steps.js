@@ -6,7 +6,7 @@ import { available as voiceAvailable } from '../providers/voices.js';
 import { searchAll, fetchText, chunk } from '../sources.js';
 import { enqueueClips } from './clips.js';
 import { layout } from './layout.js';
-import { mixProject } from './mix.js';
+import { mixProject, masterProject } from './mix.js';
 import { deliver } from './deliver.js';
 import * as P from './prompts.js';
 
@@ -19,13 +19,14 @@ export const STEP_DEFS = {
   perform: { label: 'Record the performance', help: 'Generates every spoken line with its assigned voice and direction.', tracks: ['voice'] },
   sfx: { label: 'Sound effects', help: 'Generates the sound effects the script calls for.', tracks: ['sfx'] },
   music: { label: 'Music', help: 'Composes the theme, scene transitions and underscore beds.', tracks: ['music'] },
-  mix: { label: 'Mix and master', help: 'Places everything on the timeline, ducks music under speech, and masters the final file.' },
+  mix: { label: 'Mix', help: 'Evens out every clip\'s level, crossfades clip edges, puts each scene\'s voices in the same room (shared reverb and echo), places everything on the timeline and ducks the music under speech.' },
+  master: { label: 'Master', help: 'Masters the whole mix, music included, like a music release: EQ, compression, a true-peak limiter and loudness normalised to -16 LUFS.' },
   deliver: { label: 'Deliver', help: 'Emails you the finished file and a link to the studio.' },
 };
 
 export const stepsFor = (kind) => (kind === 'audiobook'
-  ? ['brief', 'source', 'research', 'adapt', 'cast', 'perform', 'music', 'mix', 'deliver']
-  : ['brief', 'source', 'research', 'adapt', 'cast', 'perform', 'sfx', 'music', 'mix', 'deliver']);
+  ? ['brief', 'source', 'research', 'adapt', 'cast', 'perform', 'music', 'mix', 'master', 'deliver']
+  : ['brief', 'source', 'research', 'adapt', 'cast', 'perform', 'sfx', 'music', 'mix', 'master', 'deliver']);
 
 export function defaultSettings(kind) {
   const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
@@ -107,7 +108,7 @@ STEP_DEFS.research.run = async ({ project, progress }) => {
     system: 'You turn research notes into a structured production bible for an audio production.',
     prompt: P.researchExtractPrompt(project, notes.text),
     schema: P.RESEARCH_SCHEMA,
-    fake: () => ({ summary: 'Test research', period: '1775, Boston', characters: [{ name: 'Hateall', description: 'A tory', gender: 'male', age: 'middle-aged', voice_brief: 'gruff, booming baritone' }, { name: 'Sylla', description: 'A general', gender: 'male', age: 'older', voice_brief: 'weary bass' }], narrator_brief: 'Warm, clear narrator', music: { palette: 'fife and drum, harpsichord', avoid: 'synths', cues: ['opening theme'] }, soundscape: 'candlelit parlour', notes_for_user: [] }),
+    fake: () => ({ summary: 'Test research', period: '1775, Boston', era_accent: '1770s Massachusetts Bay, educated colonial New England speech', characters: [{ name: 'Hateall', description: 'A tory', gender: 'male', age: 'middle-aged', voice_brief: 'gruff, booming baritone' }, { name: 'Sylla', description: 'A general', gender: 'male', age: 'older', voice_brief: 'weary bass' }], narrator_brief: 'Warm, clear narrator', music: { palette: 'fife and drum, harpsichord', avoid: 'synths', cues: ['opening theme'] }, soundscape: 'candlelit parlour', notes_for_user: [] }),
   });
   await save(project.id, 'research', { ...r, raw: notes.text, sources: notes.sources });
   return { message: `${r.characters.length} characters profiled; ${notes.sources.length} sources` };
@@ -206,14 +207,14 @@ const tidy = (s) => s.replace(/_([^_]+)_/g, '$1').replace(/\[(Illustration|Footn
 // Replace the project's script with a new list of cues.
 async function writeCues(project, cues) {
   await q('DELETE FROM clips WHERE project_id=$1', [project.id]);
-  let scene = 0, sceneTitle = '';
+  let scene = 0, sceneTitle = '', sceneSpace = '';
   for (let i = 0; i < cues.length; i++) {
     const c = cues[i];
     // Structured output fills unused fields with "" or 0: treat those as "not set".
     for (const k of ['role', 'placement', 'nonverbal', 'emotion', 'character', 'prompt', 'direction']) if (c[k] === '') delete c[k];
     for (const k of ['seconds', 'pause_after_ms', 'pause_before_ms', 'scene']) if (!c[k]) delete c[k];
     if (c.overlap_prev === false) delete c.overlap_prev;
-    if (c.type === 'scene') { scene = c.scene ?? scene + 1; sceneTitle = c.scene_title || c.text || ''; continue; }
+    if (c.type === 'scene') { scene = c.scene ?? scene + 1; sceneTitle = c.scene_title || c.text || ''; sceneSpace = c.space || sceneSpace; continue; }
     if (c.scene != null) scene = c.scene;
     if (c.scene_title) sceneTitle = c.scene_title;
     const track = c.type === 'sfx' ? 'sfx' : c.type === 'music' ? 'music' : 'voice';
@@ -222,6 +223,8 @@ async function writeCues(project, cues) {
       character_name: c.character || (c.type === 'narration' ? 'Narrator' : null),
       role: c.role, seconds: c.seconds, placement: c.placement, nonverbal: c.nonverbal,
       pause_before_ms: c.pause_before_ms, pause_after_ms: c.pause_after_ms, speed: c.speed, pitch: c.pitch, overlap_prev: c.overlap_prev,
+      // Acoustic space: the scene's room, unless this voice is somewhere else (a god above, a voice below).
+      space: sceneSpace || undefined, space_override: c.type !== 'scene' && c.space && c.space !== sceneSpace ? c.space : undefined,
     };
     await q(`INSERT INTO clips (project_id, seq, scene, scene_title, track, kind, text, direction, emotion, params)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -250,8 +253,14 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     }
     await q('INSERT INTO project_cast (project_id, character_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [project.id, ch.id]);
     await q(`UPDATE clips SET character_id=$3 WHERE project_id=$1 AND params->>'character_name' = $2`, [project.id, speakers[i].name, ch.id]);
-    if (ch.voice_id && s.reuseBankVoices !== false) { reused++; continue; }
-    const brief = P.voiceDesignBrief({ name, work, prof: { ...prof, voice_brief: ch.voice_brief || prof.voice_brief }, intensity: s.intensity, isNarrator, research, kind: project.kind });
+    // Reuse the bank's voice unless research now describes this character differently
+    // (a voice you pinned with "locked" in its performance settings is always kept).
+    const newBrief = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || '';
+    const briefChanged = newBrief && newBrief !== ch.voice_brief && !ch.performance?.locked;
+    if (briefChanged) await q('UPDATE characters SET voice_brief=$2, description=COALESCE(NULLIF($3, \'\'), description), updated_at=now() WHERE id=$1', [ch.id, newBrief, prof.description || '']);
+    if (ch.voice_id && s.reuseBankVoices !== false && !briefChanged) { reused++; continue; }
+    if (ch.voice_id && briefChanged) await log(`${name}: research describes this voice differently now, so designing a new one.`);
+    const brief = P.voiceDesignBrief({ name, work, prof: { ...prof, voice_brief: newBrief || ch.voice_brief }, intensity: s.intensity, isNarrator, research, kind: project.kind });
     try {
       const d = await designWithFallbacks(s.voiceProvider, { name, work, brief, prof, isNarrator, previewText: P.previewLine(name, research, project), log });
       const { save: saveBlob } = await import('../storage.js');
@@ -294,7 +303,12 @@ STEP_DEFS.music.run = async ({ project }) => {
 STEP_DEFS.mix.run = async ({ project, progress }) => {
   await layout(project.id);
   const r = await mixProject(project.id, (f, m) => progress(f, m));
-  return { message: `Mastered ${fmt(r.durationMs)} (${(r.bytes / 1e6).toFixed(1)} MB)` };
+  return { message: `Mixed ${fmt(r.durationMs)}; ready for mastering` };
+};
+
+STEP_DEFS.master.run = async ({ project, progress }) => {
+  const r = await masterProject(project.id, (f, m) => progress(f, m));
+  return { message: `Mastered ${fmt(r.durationMs)} at -16 LUFS (${(r.bytes / 1e6).toFixed(1)} MB; the mix measured ${r.measuredLufs.toFixed(1)} LUFS before)` };
 };
 
 STEP_DEFS.deliver.run = async ({ project }) => deliver(await reload(project.id));

@@ -15,7 +15,8 @@ const hue = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.cha
 const color = (c) => (c.track === 'voice' ? `hsl(${hue(c.character_name || 'x')} 45% 38%)` : c.track === 'sfx' ? 'hsl(200 35% 32%)' : 'hsl(280 30% 34%)');
 
 export async function renderStudio(root, projectId) {
-  const [{ project, cast }, initialClips] = await Promise.all([api(`/projects/${projectId}`), api(`/projects/${projectId}/clips`)]);
+  const [{ project, cast }, initialClips, m] = await Promise.all([api(`/projects/${projectId}`), api(`/projects/${projectId}/clips`), api('/meta')]);
+  window.__spaces = m.spaces || [];
   let clips = initialClips;
   let pxPerSec = Number(localStorage.getItem('pw.zoom') || 16);
   let selected = null;
@@ -212,6 +213,7 @@ export async function renderStudio(root, projectId) {
     : `<div class="grid2"><div><label>Length (seconds)</label><input id="i_sec" type="number" min="1" max="600" value="${p.seconds || Math.round((c.duration_ms || 4000) / 1000)}"></div>
         ${c.track === 'music' ? `<div><label>Role</label><select id="i_role">${['theme', 'transition', 'bed', 'sting'].map((r) => `<option ${r === p.role ? 'selected' : ''}>${r}</option>`).join('')}</select></div>`
         : `<div><label>Placement</label><select id="i_place"><option value="foreground" ${c.kind !== 'ambience' ? 'selected' : ''}>foreground</option><option value="background" ${c.kind === 'ambience' ? 'selected' : ''}>background ambience</option></select></div>`}</div>`}
+      ${isVoice ? `<label>Room (this scene: ${esc(p.space || 'small_room')})</label><select id="i_space"><option value="">Same room as the scene</option>${(window.__spaces || []).map((x) => `<option value="${x.key}" ${p.space_override === x.key ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>` : ''}
       <label>Volume <span id="gv">${c.gain_db || 0}</span> dB</label><input type="range" id="i_gain" min="-24" max="12" step="1" value="${c.gain_db || 0}">
       <div class="row" style="margin-top:12px">
         <button class="primary" id="regen">${isVoice ? 'Re-record' : 'Regenerate'}</button>
@@ -232,7 +234,7 @@ export async function renderStudio(root, projectId) {
     v('#i_gain').oninput = (e) => (v('#gv').textContent = e.target.value);
     const body = () => {
       const b = { text: v('#i_text').value, gain_db: Number(v('#i_gain').value) };
-      if (isVoice) Object.assign(b, { direction: v('#i_dir').value, emotion: v('#i_emo').value || null, character_id: Number(v('#i_char').value), params: { speed: Number(v('#i_speed').value), pitch: Number(v('#i_pitch').value) } });
+      if (isVoice) Object.assign(b, { direction: v('#i_dir').value, emotion: v('#i_emo').value || null, character_id: Number(v('#i_char').value), params: { speed: Number(v('#i_speed').value), pitch: Number(v('#i_pitch').value), space_override: v('#i_space').value || null } });
       else b.params = { seconds: Number(v('#i_sec').value), ...(v('#i_role') ? { role: v('#i_role').value } : {}), ...(v('#i_place') ? { placement: v('#i_place').value } : {}) };
       return b;
     };

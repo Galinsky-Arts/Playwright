@@ -4,8 +4,15 @@ const INTENSITY = {
   restrained: 'Understated, naturalistic, intimate.',
   natural: 'Natural, engaged, clearly characterised.',
   dramatic: 'Big, theatrical, golden-age radio drama: vivid contrasts, relish in the language, strong emotional peaks.',
-  'over the top': 'Maximum melodrama: thunderous, grandiose, every emotion pushed to the hilt while staying intelligible.',
+  'over the top': 'Extreme emotional exaggeration, taking its intensity (not its sound) from Chinese and Japanese opera: the voice swings violently, from the bottom of the range to the top within a single word or syllable; howls, sobs, shrieks and growls break through the words; every emotion is pushed past comfort so it cannot be mistaken, never smoothed into something pretty. Keep it inside Western radio-drama vocal style and keep every word intelligible, so a listener not raised on those traditions feels the emotion rather than the strangeness.',
 };
+
+// How each delivery level should shape the written directions for a line.
+const DIRECTION_GUIDE = {
+  dramatic: 'Directions name the emotion, its build and its peak (e.g. "low and trembling, rising to a cry on \'liberty\'").',
+  'over the top': 'Directions must name concrete vocal extremes, not just moods: where the pitch leaps or plunges ("cracks from a growl to a shriek on \'die\'"), where the voice breaks, sobs, roars, or drops to a hiss, and the single word each line peaks on. The emotion must be impossible to misread, even out of context.',
+};
+export const directionGuide = (i) => DIRECTION_GUIDE[i] || 'Directions are short and actable.';
 export const intensityNote = (i) => INTENSITY[i] || INTENSITY.natural;
 
 // ------------------------------------------------------------------ brief
@@ -57,7 +64,10 @@ Opening of the text we will use:
 
 Cover:
 1. The work: date, setting, plot, tone, historical context.
-2. ${p.kind === 'audiobook' ? 'Genre and what kind of narrator voice suits it (age, gender, accent, timbre, pace), plus any recurring characters whose dialogue the narrator should colour.' : 'Every speaking character: who they are (and any real person they satirise), age, gender, class, temperament, and how they should SOUND — timbre, pitch, pace, accent appropriate to the setting, verbal mannerisms.'}
+2. ${p.kind === 'audiobook' ? 'Genre and what kind of narrator voice suits it (age, gender, accent, timbre, pace), plus any recurring characters whose dialogue the narrator should colour.' : `The sound of the period: how people of this time and place actually spoke (regional and class accents, pronunciation, pace, rhetoric), so the whole cast sounds like ONE era and place, never a mix of modern and period accents.
+   Then every speaking character, in two steps:
+   (a) Who they represent, literally or symbolically: the real person they portray or satirise (name them, with the evidence), or the real kind of person they stand for. How would THAT real person have sounded: birthplace, upbringing, class, education, age, regional accent of the period, timbre, habits of speech?
+   (b) Then: what would an incredibly dramatic version of that real person sound like? Keep the same accent and era, and heighten the timbre, range and temperament.`}
 3. Music: what music is right for this period and place (instruments, forms, specific public-domain tunes or composers), and what would be anachronistic.
 4. Soundscape: places, ambient sounds and effects the scenes need.
 5. Anything in the client's edit instructions that the scholarship bears on — e.g. who censored or abbreviated names (like "N——" or "G——") actually refer to in this text, and where the offensive passages are. If the client's assumption differs from the scholarly consensus, say so clearly.`;
@@ -66,13 +76,14 @@ Cover:
 export const researchExtractPrompt = (p, notes) => `Research notes:
 """${notes}"""
 
-Production type: ${p.kind}. Turn these notes into the production bible. For each character, voice_brief is a vivid casting description a voice designer can use (gender, age, timbre, pitch, pace, accent, attitude). notes_for_user lists anything the client should know before approving (factual corrections to their instructions, sensitive content, doubts about the edition).`;
+Production type: ${p.kind}. Turn these notes into the production bible. era_accent is the one shared baseline for how everyone in this production speaks (period, place, accent family); every voice must fit it. For each character: represents = the real person or type they stand for; real_voice = how that real person sounded; dramatic_voice = the heightened version; voice_brief = a vivid casting description combining the two for a voice designer (gender, age, timbre, pitch, pace, accent within era_accent, attitude). notes_for_user lists anything the client should know before approving (factual corrections to their instructions, sensitive content, doubts about the edition).`;
 
 export const RESEARCH_SCHEMA = {
   type: 'object',
   properties: {
     summary: { type: 'string' },
     period: { type: 'string' },
+    era_accent: { type: 'string', description: 'Shared accent/era baseline every voice in the production must fit' },
     characters: {
       type: 'array',
       items: {
@@ -83,9 +94,12 @@ export const RESEARCH_SCHEMA = {
           description: { type: 'string' },
           gender: { type: 'string' },
           age: { type: 'string' },
+          represents: { type: 'string', description: 'Real person (or real type) this character portrays or satirises, with evidence' },
+          real_voice: { type: 'string', description: 'How that real person would have sounded' },
+          dramatic_voice: { type: 'string', description: 'The heightened, dramatic version of that voice' },
           voice_brief: { type: 'string' },
         },
-        required: ['name', 'description', 'voice_brief'],
+        required: ['name', 'description', 'represents', 'real_voice', 'dramatic_voice', 'voice_brief'],
       },
     },
     narrator_brief: { type: 'string', description: 'Voice for the narrator/announcer' },
@@ -97,7 +111,7 @@ export const RESEARCH_SCHEMA = {
     soundscape: { type: 'string' },
     notes_for_user: { type: 'array', items: { type: 'string' } },
   },
-  required: ['summary', 'characters', 'narrator_brief', 'music', 'soundscape', 'notes_for_user'],
+  required: ['summary', 'era_accent', 'characters', 'narrator_brief', 'music', 'soundscape', 'notes_for_user'],
 };
 
 // ------------------------------------------------------------------ adapt (radio play)
@@ -106,7 +120,8 @@ Rules:
 - Keep the author's dialogue verbatim, in order, except where the client's edit instructions require a change. Make each required change as minimally as the client asked, and record every change in "edits".
 - Split long speeches into several consecutive "line" cues for the same character at natural breath points (each under about 600 characters).
 - Stage directions become sound effects, a short announcer line, or delivery notes — never read stage directions aloud verbatim. Use the announcer sparingly: an opening introduction, scene settings, and only what a listener cannot infer.
-- Give every line a short, actable "direction" (e.g. "seething, through clenched teeth") and an "emotion".
+- Give every line an actable "direction" and an "emotion", following the delivery guidance in the request.
+- Every "scene" cue names the acoustic "space" the scene happens in (where the characters physically are). All voices in a scene share it. Only a voice that is genuinely somewhere else (a god speaking from the heavens, a voice from below, a voice through a door, a letter read in the mind) gets its own "space" on that line; otherwise leave the line's space "".
 - Use the cast-list name for every character on it (match exactly). A speaking character missing from the cast list keeps their own name from the speech heading (never reassign their lines to someone else). Use "Announcer" for narration.
 - Music cues: "theme" (opening/closing), "transition" (between scenes, 5–12 s), "bed" (quiet underscore for a scene), "sting" (2–4 s dramatic punctuation). Write each music prompt for an instrumental generator, naming period-correct instruments and mood, never anachronistic styles.
 - Sound effects: a vivid, specific description for a sound-effect generator; "placement" foreground (plays, then dialogue continues) or background (ambience under dialogue).
@@ -117,6 +132,7 @@ export const adaptPrompt = (p, text, i, n, prev) => {
   const b = p.plan.brief || {};
   const r = p.research || {};
   return `Work: "${b.title}" by ${b.author}. Delivery intensity: ${p.settings.intensity} — ${intensityNote(p.settings.intensity)}
+${directionGuide(p.settings.intensity)}
 Client's edit instructions (apply all of them wherever they occur in this part):
 ${(b.edit_instructions || []).map((e) => `- ${e}`).join('\n') || '- none'}
 Other wishes: ${b.style_notes || 'none'}
@@ -127,13 +143,16 @@ Music: ${p.settings.music ? 'yes' : 'no music cues'}. Sound effects: ${p.setting
 
 This is part ${i + 1} of ${n}.${i === 0 ? ' Begin with an opening theme and an announcer introduction of the play and author.' : ''}${i === n - 1 ? ' End with a closing announcer line and closing theme.' : ' Do not conclude the play; it continues in the next part.'}
 ${prev.length ? `The previous part ended with these cues (do not repeat them):\n${JSON.stringify(prev)}` : ''}
-Use a "scene" cue whenever a new scene starts (scene number + title).
+Use a "scene" cue whenever a new scene starts (scene number + title + space).
 
 Text of this part:
 """
 ${text}
 """`;
 };
+
+// Acoustic spaces the mixer knows (see src/pipeline/spaces.js).
+export const SPACE_ENUM = ['', 'small_room', 'parlour', 'tavern', 'hall', 'church', 'chamber_stone', 'outdoors', 'street', 'forest', 'battlefield', 'ship_deck', 'cellar', 'cave', 'heavens', 'underworld', 'intimate', 'dry'];
 
 export const ADAPT_SCHEMA = {
   type: 'object',
@@ -146,6 +165,7 @@ export const ADAPT_SCHEMA = {
           type: { type: 'string', enum: ['scene', 'line', 'narration', 'sfx', 'music'] },
           scene: { type: 'integer', description: 'Scene number for "scene" cues; 0 on other cues' },
           scene_title: { type: 'string' },
+          space: { type: 'string', enum: SPACE_ENUM, description: 'Acoustic space: on "scene" cues always; on a line only when that voice is somewhere else' },
           character: { type: 'string', description: 'For line/narration' },
           text: { type: 'string', description: 'Spoken words (line/narration)' },
           direction: { type: 'string' },
@@ -160,7 +180,7 @@ export const ADAPT_SCHEMA = {
         },
         // Every field is required (structured outputs otherwise lets the model leave out the words).
         // Fields that do not apply to a cue get "" or 0.
-        required: ['type', 'scene', 'scene_title', 'character', 'text', 'direction', 'emotion', 'nonverbal', 'prompt', 'seconds', 'role', 'placement', 'pause_after_ms', 'overlap_prev'],
+        required: ['type', 'scene', 'scene_title', 'space', 'character', 'text', 'direction', 'emotion', 'nonverbal', 'prompt', 'seconds', 'role', 'placement', 'pause_after_ms', 'overlap_prev'],
       },
     },
     edits: { type: 'array', items: { type: 'object', properties: { original: { type: 'string' }, replacement: { type: 'string' }, reason: { type: 'string' } }, required: ['original', 'replacement'] } },
@@ -177,8 +197,10 @@ export const EDIT_SCHEMA = { type: 'object', properties: { replacements: { type:
 // ------------------------------------------------------------------ casting
 export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, research, kind }) {
   const base = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || `${prof.gender || ''} ${prof.age || ''} voice for ${name}`;
-  const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.' : isNarrator ? 'A classic radio-drama announcer: resonant, authoritative, crisp diction.' : `Performance style: ${intensityNote(intensity)}`;
-  return `${base.trim()} ${style} Character: ${name} in "${work}". Clean studio recording, no background noise.`.slice(0, 1800);
+  const era = research.era_accent ? `Accent and era (shared by the whole cast): ${research.era_accent}. ` : '';
+  const real = prof.real_voice ? `Based on the real voice: ${prof.real_voice}. ` : '';
+  const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.' : isNarrator ? 'A classic radio-drama announcer: resonant, authoritative, crisp diction.' : `Performance: ${prof.dramatic_voice || intensityNote(intensity)}`;
+  return `${era}${real}${base.trim()} ${style} Character: ${name} in "${work}". Dry, clean studio recording with no reverb or background noise.`.slice(0, 1900);
 }
 
 export function previewLine(name, research, p) {
@@ -190,7 +212,7 @@ export function previewLine(name, research, p) {
 export const FAKE_PLAY = `THE GROUP\n\nACT I. SCENE I.\n\nHATEALL. Then let them die!\n\nSYLLA. I tremble for the deed.\n\n${'HATEALL. More words to speak. '.repeat(20)}`;
 export function fakeAdapt(i, n) {
   const cues = [];
-  if (i === 0) cues.push({ type: 'music', role: 'theme', prompt: 'fife and drum theme', seconds: 10 }, { type: 'narration', character: 'Announcer', text: 'Tonight: The Group.' }, { type: 'scene', scene: 1, scene_title: 'Act I, Scene I' });
+  if (i === 0) cues.push({ type: 'music', role: 'theme', prompt: 'fife and drum theme', seconds: 10 }, { type: 'narration', character: 'Announcer', text: 'Tonight: The Group.' }, { type: 'scene', scene: 1, scene_title: 'Act I, Scene I', space: 'parlour' });
   cues.push({ type: 'music', role: 'bed', prompt: 'tense harpsichord underscore' },
     { type: 'sfx', prompt: 'door creaks open', seconds: 2, placement: 'foreground' },
     { type: 'line', character: 'Hateall', text: 'Then let them die!', direction: 'savage', emotion: 'angry' },

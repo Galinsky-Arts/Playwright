@@ -112,6 +112,13 @@ if (process.env.DIAG_PROJECT) {
   for (const r of ok) console.log('DIAG4', JSON.stringify(r));
 }
 
+// Productions made before a step was added get the new step (e.g. Master).
+{
+  const { many } = await import('./db.js');
+  const { initSteps } = await import('./pipeline/runner.js');
+  for (const p of await many('SELECT id, kind FROM projects')) await initSteps(p.id, p.kind);
+}
+
 startWorker();
 keepAwake();
 app.listen(config.port, () => console.log(`Playwright listening on ${config.port}`));

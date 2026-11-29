@@ -7,7 +7,8 @@ import { initSteps, advance, approve, rerunFrom } from '../pipeline/runner.js';
 import { STEP_DEFS, stepsFor, defaultSettings } from '../pipeline/steps.js';
 import { regenerate } from '../pipeline/clips.js';
 import { layout } from '../pipeline/layout.js';
-import { mixProject } from '../pipeline/mix.js';
+import { mixProject, masterProject } from '../pipeline/mix.js';
+import { SPACES } from '../pipeline/spaces.js';
 import { deliver } from '../pipeline/deliver.js';
 import { peaks } from '../audio.js';
 import * as gen from '../providers/gen.js';
@@ -32,6 +33,7 @@ api.get('/meta', wrap(async (req, res) => {
     voiceProviders: Object.entries(VOICE_PROVIDERS).map(([k, v]) => ({ key: k, ...v, available: voiceAvailable(k) })),
     musicProviders: Object.entries(MUSIC_PROVIDERS).map(([k, v]) => ({ key: k, ...v, available: musicAvailable(k) })),
     sfxProviders: Object.entries(SFX_PROVIDERS).map(([k, v]) => ({ key: k, ...v, available: musicAvailable(k) })),
+    spaces: Object.entries(SPACES).map(([key, v]) => ({ key, label: v.label })),
     steps: Object.fromEntries(Object.entries(STEP_DEFS).map(([k, v]) => [k, { label: v.label, help: v.help }])),
     stepOrder: { radio_play: stepsFor('radio_play'), audiobook: stepsFor('audiobook') },
     defaults: { radio_play: defaultSettings('radio_play'), audiobook: defaultSettings('audiobook') },
@@ -209,8 +211,9 @@ api.post('/projects/:id/export', wrap(async (req, res) => {
 }));
 register('export', async ({ projectId, email }) => {
   await layout(projectId);
-  const r = await mixProject(projectId);
-  await log(projectId, `Exported ${(r.bytes / 1e6).toFixed(1)} MB.`);
+  await mixProject(projectId);
+  const r = await masterProject(projectId);
+  await log(projectId, `Exported and mastered ${(r.bytes / 1e6).toFixed(1)} MB.`);
   if (email) {
     const p = await one('SELECT * FROM projects WHERE id=$1', [projectId]);
     const d = await deliver(p, email);
