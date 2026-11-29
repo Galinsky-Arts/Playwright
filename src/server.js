@@ -146,7 +146,7 @@ if (process.env.DIAG_PROJECT) {
 {
   const { many } = await import('./db.js');
   const { initSteps } = await import('./pipeline/runner.js');
-  for (const p of await many('SELECT id, kind FROM projects')) await initSteps(p.id, p.kind);
+  for (const p of await many(`SELECT id, kind, settings->>'mode' AS mode FROM projects`)) await initSteps(p.id, p.kind, {}, p.mode || 'adapt');
 }
 
 await startWorker();

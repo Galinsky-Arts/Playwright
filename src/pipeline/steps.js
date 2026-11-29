@@ -9,9 +9,11 @@ import { layout } from './layout.js';
 import { mixProject, masterProject } from './mix.js';
 import { deliver } from './deliver.js';
 import * as P from './prompts.js';
+import { writeWork } from '../methods.js';
 
 export const STEP_DEFS = {
   brief: { label: 'Understand the request', help: 'Reads your instructions: which work, what to cut or change, how dramatic, music and effects.' },
+  write: { label: 'Write it', help: 'Writes the new play or book by following the chosen playwright\'s method from the Method Archive: its planning stages in order, an outline, each scene or chapter drafted, then revised against the method\'s checklist.' },
   source: { label: 'Find the text', help: 'Searches Project Gutenberg, Wikisource and the Internet Archive and downloads the best edition. You can paste or upload your own text.' },
   research: { label: 'Research', help: 'Researches the work, its period, its characters, how each should sound, and period-correct music and sound.' },
   adapt: { label: 'Adapt the script', help: 'Turns the text into a performance script with lines, delivery notes, sound effects and music cues, and applies your edits.' },
@@ -24,9 +26,13 @@ export const STEP_DEFS = {
   deliver: { label: 'Deliver', help: 'Emails you the finished file and a link to the studio.' },
 };
 
-export const stepsFor = (kind) => (kind === 'audiobook'
-  ? ['brief', 'source', 'research', 'adapt', 'cast', 'perform', 'music', 'mix', 'master', 'deliver']
-  : ['brief', 'source', 'research', 'adapt', 'cast', 'perform', 'sfx', 'music', 'mix', 'master', 'deliver']);
+// mode "write": an original work written with a method, instead of finding an existing text.
+export const stepsFor = (kind, mode = 'adapt') => {
+  const front = mode === 'write' ? ['brief', 'research', 'write'] : ['brief', 'source', 'research'];
+  return kind === 'audiobook'
+    ? [...front, 'adapt', 'cast', 'perform', 'music', 'mix', 'master', 'deliver']
+    : [...front, 'adapt', 'cast', 'perform', 'sfx', 'music', 'mix', 'master', 'deliver'];
+};
 
 export function defaultSettings(kind) {
   const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
@@ -64,6 +70,9 @@ STEP_DEFS.brief.run = async ({ project }) => {
     [project.id, { brief }, s, brief.title || 'Untitled']);
   return { message: `${brief.title}${brief.author ? ` by ${brief.author}` : ''}; ${brief.edit_instructions.length} edit instruction(s); delivery: ${s.intensity}` };
 };
+
+// ---------------------------------------------------------------- write
+STEP_DEFS.write.run = (ctx) => writeWork(ctx);
 
 // ---------------------------------------------------------------- source
 STEP_DEFS.source.run = async ({ project, progress, log }) => {

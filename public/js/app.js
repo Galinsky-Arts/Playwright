@@ -17,6 +17,7 @@ async function route() {
     if (page === 'studio') { app.classList.add('wide'); return await renderStudio(app, Number(id)); }
     if (page === 'voices') return await renderVoices();
     if (page === 'characters') return await renderCharacters();
+    if (page === 'methods') return await renderMethods(id ? Number(id) : null);
     if (page === 'licences') return await renderLicences();
     if (page === 'costs') return await renderCosts();
     return await renderHome();
@@ -41,8 +42,12 @@ function renderLogin() {
 async function renderHome() {
   const [m, projects] = await Promise.all([meta(), api('/projects')]);
   let kind = localStorage.getItem('pw.kind') || 'radio_play';
+  let mode = localStorage.getItem('pw.mode') || 'adapt';
+  let suggestions = null; // method recommendations for the current request
+  const methods = await api('/methods').catch(() => []);
   const draw = () => {
-    const order = m.stepOrder[kind], d = m.defaults[kind];
+    const order = (mode === 'write' ? m.stepOrderWrite : m.stepOrder)[kind], d = m.defaults[kind];
+    const ready = methods.filter((x) => x.status === 'ready');
     app.innerHTML = `
     <div class="card">
       <h1>New production</h1>
@@ -50,12 +55,20 @@ async function renderHome() {
         <button data-kind="radio_play" class="${kind === 'radio_play' ? 'on' : ''}"><b>Radio play</b><span class="small muted">Full cast, dramatic performance, music and sound effects, like the golden age of radio.</span></button>
         <button data-kind="audiobook" class="${kind === 'audiobook' ? 'on' : ''}"><b>Audiobook</b><span class="small muted">A narrator whose voice suits the book's genre, read chapter by chapter.</span></button>
       </div>
-      <label>What should we make? Say what to change and how it should feel.</label>
-      <textarea id="prompt" class="prompt" placeholder="${kind === 'radio_play'
+      <div class="seg" style="margin-bottom:10px"><button data-mode="adapt" class="${mode === 'adapt' ? 'on' : ''}">Adapt an existing work</button><button data-mode="write" class="${mode === 'write' ? 'on' : ''}">Write something new</button></div>
+      <label>${mode === 'write' ? `What should we write? Describe the ${kind === 'audiobook' ? 'book' : 'play'}: subject, characters, period, tone.` : 'What should we make? Say what to change and how it should feel.'}</label>
+      <textarea id="prompt" class="prompt" placeholder="${mode === 'write' ? 'e.g. A radio play about Mercy Otis Warren writing The Group by candlelight while British soldiers patrol Plymouth, 1775. Furious, funny, defiant.' : kind === 'radio_play'
         ? 'e.g. Make Mercy Otis Warren\'s \'The Group\' into a radio play. Replace N---- with Lord North. Make it super dramatic.'
         : 'e.g. Make an audiobook of Pride and Prejudice with a warm, witty English narrator.'}"></textarea>
+      ${mode === 'write' ? `<div class="card" style="background:var(--panel2);margin-top:12px">
+        <div class="row"><h3 class="grow" style="margin:0">Whose method?</h3><button id="suggest" class="sm">Suggest methods for this</button></div>
+        <p class="small muted" style="margin:6px 0">Pick one or more. Each method you tick becomes its own production from the same request, so you can compare them.${ready.length ? '' : ' The <a href="#/methods">Method Archive</a> has no methods yet, so this will use the house method.'}</p>
+        ${suggestions ? (suggestions.recommendations.length ? `<div class="small" style="margin-bottom:8px"><b>Recommended</b>${suggestions.recommendations.map((r) => `<label style="display:block;margin:6px 0;color:var(--text)"><input type="checkbox" data-method="${r.method_id}" checked> <b>${esc(r.playwright)}</b>${r.title ? ` — ${esc(r.title)}` : ''}<br><span class="muted">${esc(r.why)}</span></label>`).join('')}</div>` : `<p class="small muted">${esc(suggestions.note || 'No recommendation.')}</p>`) : ''}
+        ${ready.length ? `<details ${suggestions ? '' : 'open'}><summary>All methods (${ready.length})</summary>${ready.filter((x) => !suggestions?.recommendations.some((r) => r.method_id === Number(x.id))).map((x) => `<label style="display:block;margin:4px 0;color:var(--text)" class="small"><input type="checkbox" data-method="${x.id}"> <b>${esc(x.playwright)}</b>${x.title ? ` — ${esc(x.title)}` : ''} <span class="muted">${esc((x.summary || '').slice(0, 140))}</span></label>`).join('')}</details>` : ''}
+        <label>Length (minutes of audio)</label><input id="minutes" type="number" min="5" max="240" value="${kind === 'audiobook' ? 60 : 30}" style="width:120px">
+      </div>` : ''}
       <div class="grid2">
-        <div><label>Title (optional — found automatically)</label><input id="title"></div>
+        <div><label>Title (optional — ${mode === 'write' ? 'one is chosen while writing' : 'found automatically'})</label><input id="title"></div>
         <div><label>Email the finished file to</label><input id="email" type="email" value="${esc(d.email || localStorage.getItem('pw.email') || '')}"></div>
       </div>
       <details style="margin-top:14px"><summary>Steps: everything runs automatically unless you set a step to Manual (it will pause there so you can review and edit)</summary>
@@ -67,16 +80,16 @@ async function renderHome() {
         <div class="grid2">
           <div><label>Voice provider</label><select id="voiceProvider">${m.voiceProviders.map((p) => `<option value="${p.key}" ${p.key === d.voiceProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label)}${p.available ? '' : ` (needs ${p.needs})`}</option>`).join('')}</select></div>
           <div><label>Performance</label><select id="intensity">${['auto', 'restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${x === 'auto' ? 'selected' : ''} value="${x}">${x === 'auto' ? 'From my description' : x}</option>`).join('')}</select></div>
-          <div><label>Music</label><select id="musicProvider">${m.musicProviders.map((p) => `<option value="${p.key}" ${p.available ? '' : 'disabled'}>${esc(p.label)}</option>`).join('')}</select>
+          <div><label>Music</label><select id="musicProvider">${m.musicProviders.map((p) => `<option value="${p.key}" ${p.key === d.musicProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label)}</option>`).join('')}</select>
             <label><input type="checkbox" id="music" ${d.music ? 'checked' : ''}> Include music</label></div>
-          ${kind === 'radio_play' ? `<div><label>Sound effects</label><select id="sfxProvider">${m.sfxProviders.map((p) => `<option value="${p.key}" ${p.available ? '' : 'disabled'}>${esc(p.label)}</option>`).join('')}</select>
+          ${kind === 'radio_play' ? `<div><label>Sound effects</label><select id="sfxProvider">${m.sfxProviders.map((p) => `<option value="${p.key}" ${p.key === d.sfxProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label)}</option>`).join('')}</select>
             <label><input type="checkbox" id="sfx" ${d.sfx ? 'checked' : ''}> Include sound effects</label></div>` : ''}
         </div>
         <label><input type="checkbox" id="reuse" checked> Reuse voices already saved in the character bank</label>
       </details>
-      <details style="margin-top:10px"><summary>Use my own text instead of searching the libraries</summary>
+      ${mode === 'adapt' ? `<details style="margin-top:10px"><summary>Use my own text instead of searching the libraries</summary>
         <textarea id="sourceText" placeholder="Paste the full text here" style="min-height:120px"></textarea>
-      </details>
+      </details>` : ''}
       <div style="margin-top:16px"><button class="primary" id="go">Start production</button></div>
     </div>
     <div class="card"><h2>Productions</h2><div class="list">
@@ -86,7 +99,16 @@ async function renderHome() {
         <a class="btn sm" href="#/studio/${p.id}">Studio</a></div>`).join('') : '<p class="muted">Nothing yet.</p>'}
     </div></div>`;
 
-    app.querySelectorAll('[data-kind]').forEach((b) => (b.onclick = () => { kind = b.dataset.kind; localStorage.setItem('pw.kind', kind); draw(); }));
+    const keepPrompt = (fn) => () => { const pv = app.querySelector('#prompt')?.value; fn(); draw(); if (pv) app.querySelector('#prompt').value = pv; };
+    app.querySelectorAll('[data-kind]').forEach((b) => (b.onclick = keepPrompt(() => { kind = b.dataset.kind; localStorage.setItem('pw.kind', kind); })));
+    app.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = keepPrompt(() => { mode = b.dataset.mode; localStorage.setItem('pw.mode', mode); suggestions = null; })));
+    const sug = app.querySelector('#suggest');
+    if (sug) sug.onclick = (e) => act(e.target, async () => {
+      const pv = app.querySelector('#prompt').value;
+      if (!pv.trim()) throw new Error('Describe what to write first.');
+      suggestions = await api('/methods/suggest', { body: { prompt: pv, kind } });
+      draw(); app.querySelector('#prompt').value = pv;
+    });
     const setSeg = (seg, v) => seg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.v === v));
     app.querySelectorAll('.seg[data-step]').forEach((seg) => seg.querySelectorAll('button').forEach((b) => (b.onclick = () => setSeg(seg, b.dataset.v))));
     app.querySelectorAll('[data-all]').forEach((b) => (b.onclick = () => app.querySelectorAll('.seg[data-step]').forEach((s) => setSeg(s, b.dataset.all))));
@@ -103,8 +125,10 @@ async function renderHome() {
       // If the user left the music/sfx boxes at their defaults, let their written request decide.
       if (settings.music === d.music) delete settings.musicFromBrief;
       if (v('sfx') && settings.sfx === d.sfx) delete settings.sfxFromBrief;
-      const r = await api('/projects', { body: { kind, prompt: v('prompt').value, title: v('title').value, modes, settings, sourceText: v('sourceText').value.trim() || undefined } });
-      location.hash = `#/project/${r.id}`;
+      if (mode === 'write') { settings.mode = 'write'; settings.targetMinutes = Number(v('minutes').value) || 30; }
+      const methodIds = mode === 'write' ? [...app.querySelectorAll('[data-method]:checked')].map((x) => Number(x.dataset.method)) : [];
+      const r = await api('/projects', { body: { kind, prompt: v('prompt').value, title: v('title').value, modes, settings, methodIds, sourceText: v('sourceText')?.value.trim() || undefined } });
+      if (r.ids?.length > 1) { toast(`${r.ids.length} productions started, one per method`); location.hash = '#/'; route(); } else location.hash = `#/project/${r.id}`;
     });
   };
   draw();
@@ -206,6 +230,16 @@ function renderDetail(el, key, d, m, reload) {
       } });
       reload();
     }, 'Saved');
+    return;
+  }
+  if (key === 'write') {
+    const w = p.plan.writing;
+    if (!w) { el.innerHTML = `${title}<p class="small muted">Not written yet.</p>`; return; }
+    el.innerHTML = `${title}<p class="small">Written with <b>${esc(w.method.playwright)}</b>'s method${w.method.id ? ` (<a href="#/methods/${w.method.id}">see the method</a>)` : ''}.</p>
+      <p class="small"><b>${esc(w.outline.title)}</b>: ${esc(w.outline.logline)}</p>
+      <details><summary>Outline (${w.outline.units.length})</summary><ol class="small">${w.outline.units.map((u) => `<li><b>${esc(u.heading)}</b>: ${esc(u.purpose)}</li>`).join('')}</ol></details>
+      ${w.notes.map((n) => `<details><summary>${esc(n.stage)}</summary><div class="small" style="white-space:pre-wrap">${esc(n.notes)}</div></details>`).join('')}
+      <p class="small"><a href="/api/projects/${pid}/source/text" target="_blank">Read the full text</a></p>`;
     return;
   }
   if (key === 'source') {
@@ -435,4 +469,58 @@ async function renderCosts() {
     <div class="grid2"><div><h3>By production</h3><table class="small" style="width:100%">${c.projects.map((p) => `<tr><td><a href="#/project/${p.id}">${esc(p.title)}</a></td><td class="muted">${p.budget ? `budget ${usd(Number(p.budget))}` : ''}</td><td style="text-align:right">${usd(p.usd)}</td></tr>`).join('')}
       ${c.unassigned ? `<tr><td class="muted">Voice library and other</td><td></td><td style="text-align:right">${usd(c.unassigned)}</td></tr>` : ''}</table></div>
     <div><h3>By provider</h3><table class="small" style="width:100%">${c.byProvider.map((r) => `<tr><td>${esc(PROVIDER_NAMES[r.provider] || r.provider)}</td><td class="muted">${r.calls} calls</td><td style="text-align:right">${usd(r.usd)}</td></tr>`).join('')}</table></div></div></div>`;
+}
+
+// ------------------------------------------------------------------ Method Archive
+// Methods are saved once and locked. When one is saved, the app turns it into a fixed
+// step-by-step writing process, used whenever a production is written with it.
+const STATUS_TEXT = { new: 'queued', systematizing: 'building its process…', ready: 'process ready', failed: 'process failed' };
+const list = (title, items) => (items?.length ? `<h4 style="margin:12px 0 4px">${title}</h4><ul class="small">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
+
+async function renderMethods(openId) {
+  const methods = await api('/methods');
+  const byLetter = new Map();
+  for (const x of methods) { const L = x.playwright.trim()[0]?.toUpperCase() || '#'; if (!byLetter.has(L)) byLetter.set(L, []); byLetter.get(L).push(x); }
+  app.innerHTML = `
+    <div class="card"><h1>Method Archive</h1>
+      <p class="muted small">The methods of the great playwrights, in their own terms. Each method is saved once and then locked. On saving, Playwright builds a fixed writing process from it, which is used whenever you write a production with that method.</p>
+      <h3>Index</h3>
+      ${methods.length ? [...byLetter.entries()].map(([L, xs]) => `<div class="small" style="margin:4px 0"><b>${esc(L)}</b> &nbsp; ${xs.map((x) => `<a href="#/methods/${x.id}">${esc(x.playwright)}${x.title ? ` — ${esc(x.title)}` : ''}</a> <span class="pill ${x.status === 'ready' ? 'done' : x.status === 'failed' ? 'failed' : 'running'}">${esc(STATUS_TEXT[x.status] || x.status)}</span>`).join(' &nbsp; ')}</div>`).join('') : '<p class="muted">No methods yet.</p>'}
+    </div>
+    <div id="method"></div>
+    <div class="card"><h2>Add a method</h2>
+      <div class="grid2"><div><label>Playwright</label><input id="m_pw" placeholder="e.g. Henrik Ibsen"></div><div><label>Title (optional)</label><input id="m_title" placeholder="e.g. Notes on the modern drama"></div></div>
+      <label>Sources (where the playwright explained the method)</label><input id="m_src" placeholder="Books, letters, interviews, with page numbers">
+      <label>The method</label><textarea id="m_body" style="min-height:260px" placeholder="The method in full, as it should be followed."></textarea>
+      <p class="tiny muted">Once saved, a method can't be edited.</p>
+      <button class="primary" id="m_save">Save method</button></div>`;
+  const v = (i) => app.querySelector(`#${i}`);
+  v('m_save').onclick = (e) => {
+    if (!confirm('Save this method? It will be locked once saved.')) return;
+    act(e.target, async () => {
+      const r = await api('/methods', { body: { playwright: v('m_pw').value, title: v('m_title').value, sources: v('m_src').value, body: v('m_body').value } });
+      location.hash = `#/methods/${r.id}`;
+    }, 'Saved. Its writing process is being built now.');
+  };
+  if (openId) {
+    const x = await api(`/methods/${openId}`);
+    const p = x.process || {};
+    const el = app.querySelector('#method');
+    el.className = 'card';
+    el.innerHTML = `<div class="row"><h2 class="grow" style="margin:0">${esc(x.playwright)}${x.title ? ` — ${esc(x.title)}` : ''}</h2><span class="pill ${x.status === 'ready' ? 'done' : x.status === 'failed' ? 'failed' : 'running'}">${esc(STATUS_TEXT[x.status] || x.status)}</span></div>
+      ${x.sources ? `<p class="small muted">Sources: ${esc(x.sources)}</p>` : ''}
+      ${x.error ? `<p class="error">${esc(x.error)}</p><button id="m_retry" class="sm">Build the process again</button>` : ''}
+      <details ${x.process ? '' : 'open'}><summary>The method as written</summary><div class="small" style="white-space:pre-wrap;margin-top:8px">${esc(x.body)}</div></details>
+      ${x.process ? `<h3 style="margin-top:16px">The writing process</h3><p class="small">${esc(p.summary)}</p>
+        ${list('Core principles', p.core_principles)}
+        ${p.stages?.length ? `<h4 style="margin:12px 0 4px">Stages, in order</h4><ol class="small">${p.stages.map((st) => `<li><b>${esc(st.name)}</b>: ${esc(st.purpose)}<br><span class="muted">How:</span> ${esc(st.instructions)}<br><span class="muted">Produces:</span> ${esc(st.output)}</li>`).join('')}</ol>` : ''}
+        ${list('Structure', p.structure_rules)}${list('Scenes', p.scene_rules)}${list('Dialogue', p.dialogue_rules)}
+        ${list('Revision checklist', p.revision_checklist)}${list('Avoid', p.avoid)}
+        ${p.best_for ? `<p class="small"><b>Best for:</b> ${esc(p.best_for)}</p>` : ''}
+        ${list('Gaps (what the process could not capture from the method)', p.gaps)}` : '<p class="muted small">The process is being built. This page refreshes itself.</p>'}`;
+    const rt = el.querySelector('#m_retry');
+    if (rt) rt.onclick = (e) => act(e.target, async () => { await api(`/methods/${x.id}/systematize`, { body: {} }); renderMethods(x.id); });
+    if (!['ready', 'failed'].includes(x.status)) pollTimer = setTimeout(() => { if (location.hash === `#/methods/${openId}`) renderMethods(openId); }, 5000);
+    el.scrollIntoView({ block: 'start' });
+  }
 }

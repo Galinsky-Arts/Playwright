@@ -37,6 +37,7 @@ api.get('/meta', wrap(async (req, res) => {
     spaces: Object.entries(SPACES).map(([key, v]) => ({ key, label: v.label })),
     steps: Object.fromEntries(Object.entries(STEP_DEFS).map(([k, v]) => [k, { label: v.label, help: v.help }])),
     stepOrder: { radio_play: stepsFor('radio_play'), audiobook: stepsFor('audiobook') },
+    stepOrderWrite: { radio_play: stepsFor('radio_play', 'write'), audiobook: stepsFor('audiobook', 'write') },
     defaults: { radio_play: defaultSettings('radio_play'), audiobook: defaultSettings('audiobook') },
   });
 }));
@@ -53,16 +54,26 @@ api.get('/projects', wrap(async (req, res) => {
 }));
 
 api.post('/projects', wrap(async (req, res) => {
-  const { kind, prompt = '', title = '', modes = {}, settings = {}, sourceText, start = true } = req.body || {};
+  const { kind, prompt = '', title = '', modes = {}, settings = {}, sourceText, start = true, methodIds = [] } = req.body || {};
   if (!['audiobook', 'radio_play'].includes(kind)) throw bad('kind must be audiobook or radio_play');
   if (!prompt.trim() && !sourceText) throw bad('Describe what to make, or paste the text.');
-  const s = { ...defaultSettings(kind), ...settings };
-  const p = await one(`INSERT INTO projects (kind, prompt, title, settings, source) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
-    [kind, prompt, title || 'Untitled', s, sourceText ? { origin: 'pasted', text: sourceText } : {}]);
-  await initSteps(p.id, kind, modes);
-  await log(p.id, `Project created (${kind === 'audiobook' ? 'audiobook' : 'radio play'}).`);
-  if (start) await advance(p.id);
-  res.json({ id: p.id });
+  const mode = settings.mode === 'write' ? 'write' : 'adapt';
+  // Writing: one production per chosen method (none chosen = the house method).
+  const runs = mode === 'write' ? (methodIds.length ? methodIds.map(Number) : [null]) : [undefined];
+  const ids = [];
+  for (const methodId of runs) {
+    const m = methodId ? await one('SELECT playwright FROM methods WHERE id=$1', [methodId]) : null;
+    if (methodId && !m) throw bad(`No method ${methodId} in the archive`);
+    const s = { ...defaultSettings(kind), ...settings, mode, ...(mode === 'write' ? { methodId } : {}) };
+    const t = mode === 'write' && m && runs.length > 1 ? `${title || 'Untitled'} (${m.playwright} method)` : title || 'Untitled';
+    const p = await one(`INSERT INTO projects (kind, prompt, title, settings, source) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+      [kind, prompt, t, s, sourceText && mode === 'adapt' ? { origin: 'pasted', text: sourceText } : {}]);
+    await initSteps(p.id, kind, modes, mode);
+    await log(p.id, `Project created (${kind === 'audiobook' ? 'audiobook' : 'radio play'}${mode === 'write' ? `, written with ${m ? `${m.playwright}'s method` : 'the house method'}` : ''}).`);
+    if (start) await advance(p.id);
+    ids.push(p.id);
+  }
+  res.json({ id: ids[0], ids });
 }));
 
 api.get('/projects/:id', wrap(async (req, res) => {
@@ -428,4 +439,43 @@ api.get('/costs', wrap(async (req, res) => {
 api.get('/projects/:id/credits', wrap(async (req, res) => {
   res.json(await many(`SELECT DISTINCT ON (params->'credit'->>'url') params->'credit' AS credit, track FROM clips
                        WHERE project_id=$1 AND params ? 'credit' AND status='ready'`, [id(req)]));
+}));
+
+// ------------------------------------------------------------ Method Archive
+// Methods are added once and then locked: there is no editing. The process is
+// built from each method once, when it is saved, and fixed from then on.
+api.get('/methods', wrap(async (req, res) => {
+  res.json(await many(`SELECT id, playwright, title, sources, status, error, created_at, process->>'summary' AS summary, process->>'best_for' AS best_for,
+                              jsonb_array_length(COALESCE(process->'stages','[]'::jsonb)) AS stages
+                       FROM methods ORDER BY lower(playwright), id`));
+}));
+api.get('/methods/:id', wrap(async (req, res) => {
+  const m = await one('SELECT * FROM methods WHERE id=$1', [id(req)]);
+  if (!m) return res.status(404).json({ error: 'not found' });
+  res.json(m);
+}));
+api.post('/methods', wrap(async (req, res) => {
+  const { playwright, title = '', body, sources = '' } = req.body || {};
+  if (!playwright?.trim() || !body?.trim()) throw bad('A method needs the playwright\'s name and the method itself.');
+  const { hashBody, queueSystematize } = await import('../methods.js');
+  const dup = await one('SELECT id FROM methods WHERE body_hash IS NOT DISTINCT FROM $1 OR (lower(playwright)=lower($2) AND body=$3)', [hashBody(body), playwright.trim(), body]);
+  if (dup) throw bad(`This method is already in the archive (#${dup.id}).`);
+  const m = await one(`INSERT INTO methods (playwright, title, body, sources, body_hash) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+    [playwright.trim(), title.trim(), body, sources, hashBody(body)]);
+  await queueSystematize(m.id);
+  res.json({ id: m.id, status: 'new' });
+}));
+// Only a method whose process could not be built may be tried again.
+api.post('/methods/:id/systematize', wrap(async (req, res) => {
+  const m = await one('SELECT status FROM methods WHERE id=$1', [id(req)]);
+  if (!m) throw bad('No such method');
+  if (m.status !== 'failed') throw bad('This method\'s process is already built and is fixed.');
+  const { queueSystematize } = await import('../methods.js');
+  await q(`UPDATE methods SET status='new', error=NULL WHERE id=$1`, [id(req)]);
+  await queueSystematize(id(req));
+  res.json({ ok: true });
+}));
+api.post('/methods/suggest', wrap(async (req, res) => {
+  const { suggest } = await import('../methods.js');
+  res.json(await suggest({ prompt: String(req.body?.prompt || ''), kind: req.body?.kind }));
 }));

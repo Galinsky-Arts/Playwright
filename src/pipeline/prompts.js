@@ -19,6 +19,7 @@ export const intensityNote = (i) => INTENSITY[i] || INTENSITY.natural;
 export const BRIEF_SYSTEM = `You are the producer of an audio production company that makes audiobooks and full-cast radio plays in the style of golden-age radio drama. You read a client's request and turn it into a precise production brief. Be literal about what the client asked for; never invent edits they did not ask for.`;
 
 export const briefPrompt = (p) => `Production type: ${p.kind === 'audiobook' ? 'AUDIOBOOK (single narrator voice suited to the genre)' : 'RADIO PLAY (full cast, dramatic performance, optional music and sound effects)'}
+${p.settings?.mode === 'write' ? 'This is an ORIGINAL work that we will WRITE (nothing to find in a library): give a working title, author "original", search_query "", and no edit_instructions.' : ''}
 Project title so far: ${p.title || '(none)'}
 ${p.source?.text ? `The client supplied their own text; it begins:\n"""${p.source.text.slice(0, 1500)}"""\n` : ''}
 Client request:
@@ -56,6 +57,12 @@ export const RESEARCH_SYSTEM = `You are a dramaturg and sound designer researchi
 export const researchPrompt = (p) => {
   const b = p.plan.brief || {};
   const t = p.source?.text || '';
+  if (p.settings?.mode === 'write') {
+    return `We are about to WRITE an original ${p.kind === 'audiobook' ? 'book (for an audiobook)' : 'full-cast radio play'} on this request:
+"""${p.prompt}"""
+
+Research what the writer needs: the real history, people, places and period involved (with dates and sources), how people of that time and place actually spoke (accent, idiom, rhetoric) so the cast sounds like ONE era, the soundscape, and period-correct music (and what would be anachronistic). Be specific and cite sources.`;
+  }
   return `Research "${b.title}" by ${b.author || 'unknown'} for ${p.kind === 'audiobook' ? 'an audiobook' : 'a full-cast radio play'}.
 Client brief: ${b.summary || ''}. Edits requested: ${(b.edit_instructions || []).join(' | ') || 'none'}. Style: ${b.style_notes || ''}
 

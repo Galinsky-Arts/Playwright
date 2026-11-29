@@ -1,0 +1,196 @@
+// The Method Archive engine.
+//  - systematize(): turns a playwright's method, as written in the archive, into an
+//    explicit process (ordered planning stages, structure, scene, dialogue and
+//    revision rules) that the writing engine follows step by step.
+//  - suggest(): recommends methods for a request, with reasons.
+//  - writeWork(): writes an original play or book by following one method.
+import crypto from 'node:crypto';
+import { q, one, many, log } from './db.js';
+import { register, enqueue } from './jobs.js';
+import * as gen from './providers/gen.js';
+
+export const hashBody = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
+
+// ------------------------------------------------------------------ systematize
+const PROCESS_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string', description: 'The method in two or three sentences' },
+    core_principles: { type: 'array', items: { type: 'string' }, description: 'The beliefs that drive every choice in this method' },
+    stages: {
+      type: 'array',
+      description: 'The planning work the playwright does BEFORE drafting scenes, in order (e.g. finding the premise, building characters, research, structure). Each stage is something a writer can carry out and produce notes from.',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          purpose: { type: 'string' },
+          instructions: { type: 'string', description: 'Exactly how to carry out this stage the way this playwright does, concrete and actionable' },
+          output: { type: 'string', description: 'What this stage must produce' },
+        },
+        required: ['name', 'purpose', 'instructions', 'output'],
+      },
+    },
+    structure_rules: { type: 'array', items: { type: 'string' }, description: 'How the whole work is shaped: acts, scenes, turning points, endings' },
+    scene_rules: { type: 'array', items: { type: 'string' }, description: 'How each scene is built and drafted' },
+    dialogue_rules: { type: 'array', items: { type: 'string' }, description: 'How characters speak' },
+    revision_checklist: { type: 'array', items: { type: 'string' }, description: 'The questions this playwright asks when revising; each must be checkable on a draft' },
+    avoid: { type: 'array', items: { type: 'string' }, description: 'What this playwright warns against' },
+    best_for: { type: 'string', description: 'Kinds of subject, tone and form this method suits best, for recommending it' },
+    gaps: { type: 'array', items: { type: 'string' }, description: 'Anything in the method that this process could not capture faithfully (for the archive owner to review)' },
+  },
+  required: ['summary', 'core_principles', 'stages', 'structure_rules', 'scene_rules', 'dialogue_rules', 'revision_checklist', 'avoid', 'best_for', 'gaps'],
+};
+
+export async function systematize(methodId) {
+  const m = await one('SELECT * FROM methods WHERE id=$1', [methodId]);
+  if (!m) return;
+  await q(`UPDATE methods SET status='systematizing', error=NULL, updated_at=now() WHERE id=$1`, [methodId]);
+  const process = await gen.structured({
+    system: 'You turn a playwright\'s own account of their working method into an explicit, step-by-step process that a writer can follow mechanically and reproduce. Stay faithful: use only what the method says (and its stated sources); never fill gaps with generic writing advice. Where the method is silent, say so in "gaps".',
+    prompt: `Playwright: ${m.playwright}\nTitle: ${m.title}\nSources: ${m.sources || '(not given)'}\n\nThe method, as written in the archive:\n"""\n${m.body}\n"""\n\nSystematise it.`,
+    schema: PROCESS_SCHEMA, operation: 'method_systematize', effort: 'high',
+    fake: () => ({ summary: `Test method of ${m.playwright}`, core_principles: ['Conflict first'], stages: [{ name: 'Premise', purpose: 'Find the question', instructions: 'State the dramatic question', output: 'One sentence' }], structure_rules: ['Three acts'], scene_rules: ['Every scene turns'], dialogue_rules: ['Short lines'], revision_checklist: ['Does every scene turn?'], avoid: ['Exposition'], best_for: 'Anything', gaps: [] }),
+  });
+  await q(`UPDATE methods SET process=$2, status='ready', body_hash=$3, updated_at=now() WHERE id=$1`, [methodId, process, hashBody(m.body)]);
+  return process;
+}
+
+register('systematize', async ({ methodId }) => { await systematize(methodId); });
+register('systematize:failed', async ({ methodId }, err) => {
+  await q(`UPDATE methods SET status='failed', error=$2 WHERE id=$1`, [methodId, String(err.message).slice(0, 1000)]);
+});
+export const queueSystematize = (methodId) => enqueue('systematize', { methodId, maxAttempts: 2 });
+
+// ------------------------------------------------------------------ suggest
+export async function suggest({ prompt, kind }) {
+  const methods = await many(`SELECT id, playwright, title, process->>'summary' AS summary, process->>'best_for' AS best_for FROM methods WHERE status='ready' ORDER BY playwright`);
+  if (!methods.length) return { recommendations: [], note: 'The Method Archive has no systematised methods yet. Add methods there, or write with the house method.' };
+  const r = await gen.structured({
+    system: 'You recommend playwriting methods for a writing request. Recommend only methods from the list, and explain concretely why each suits this particular request.',
+    prompt: `Request (${kind === 'audiobook' ? 'a book to be read as an audiobook' : 'a radio play'}):\n"""${prompt}"""\n\nMethods in the archive:\n${methods.map((m) => `[${m.id}] ${m.playwright}${m.title ? ` — ${m.title}` : ''}: ${m.summary} Best for: ${m.best_for}`).join('\n')}\n\nRecommend the best few (up to 5), best first.`,
+    schema: { type: 'object', properties: { recommendations: { type: 'array', items: { type: 'object', properties: { method_id: { type: 'integer' }, why: { type: 'string' } }, required: ['method_id', 'why'] } } }, required: ['recommendations'] },
+    maxTokens: 6000, operation: 'method_suggest',
+    fake: () => ({ recommendations: methods.slice(0, 3).map((m) => ({ method_id: m.id, why: 'Test reason' })) }),
+  });
+  const byId = new Map(methods.map((m) => [Number(m.id), m]));
+  return { recommendations: r.recommendations.filter((x) => byId.has(x.method_id)).map((x) => ({ ...x, playwright: byId.get(x.method_id).playwright, title: byId.get(x.method_id).title })) };
+}
+
+// ------------------------------------------------------------------ write
+// A neutral process used when no method is chosen.
+export const HOUSE_METHOD = {
+  playwright: 'House method', title: 'Playwright default',
+  process: {
+    summary: 'A straightforward dramatic process: a clear dramatic question, characters with opposing wants, rising stakes, a decisive climax.',
+    core_principles: ['Every scene changes something', 'Characters want things and are blocked'],
+    stages: [
+      { name: 'Dramatic question', purpose: 'Find what the work is about', instructions: 'State the central dramatic question and what is at stake.', output: 'The question and the stakes' },
+      { name: 'Characters', purpose: 'People in conflict', instructions: 'For each main character: what they want, what stops them, how they speak.', output: 'A cast with wants and obstacles' },
+    ],
+    structure_rules: ['Beginning sets the question; middle raises the stakes; end answers it'],
+    scene_rules: ['Each scene has a goal, an obstacle and a turn'],
+    dialogue_rules: ['Characters speak to get what they want; subtext over statement'],
+    revision_checklist: ['Does every scene turn?', 'Is every line in character?', 'Is anything said that could be shown or implied?'],
+    avoid: ['Exposition dumps', 'Characters who agree'],
+    best_for: 'General use', gaps: [],
+  },
+};
+
+const OUTLINE_SCHEMA = {
+  type: 'object',
+  properties: {
+    title: { type: 'string' },
+    logline: { type: 'string' },
+    characters: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, description: { type: 'string' }, voice: { type: 'string' } }, required: ['name', 'description', 'voice'] } },
+    units: {
+      type: 'array',
+      description: 'Scenes (for a play) or chapters (for a book), in order',
+      items: { type: 'object', properties: { heading: { type: 'string' }, setting: { type: 'string' }, characters: { type: 'array', items: { type: 'string' } }, purpose: { type: 'string' }, beats: { type: 'array', items: { type: 'string' } }, target_words: { type: 'integer' } }, required: ['heading', 'setting', 'characters', 'purpose', 'beats', 'target_words'] },
+    },
+  },
+  required: ['title', 'logline', 'characters', 'units'],
+};
+
+const rulesText = (p) => [
+  `Method summary: ${p.summary}`,
+  `Core principles:\n- ${(p.core_principles || []).join('\n- ')}`,
+  `Structure rules:\n- ${(p.structure_rules || []).join('\n- ')}`,
+  `Scene rules:\n- ${(p.scene_rules || []).join('\n- ')}`,
+  `Dialogue rules:\n- ${(p.dialogue_rules || []).join('\n- ')}`,
+  `Avoid:\n- ${(p.avoid || []).join('\n- ')}`,
+].join('\n\n');
+
+export async function writeWork({ project, progress, log: plog }) {
+  const s = project.settings || {};
+  const brief = project.plan.brief || {};
+  const book = project.kind === 'audiobook';
+  const m = s.methodId ? await one('SELECT * FROM methods WHERE id=$1', [s.methodId]) : HOUSE_METHOD;
+  if (!m) throw Object.assign(new Error('The chosen method is no longer in the Method Archive.'), { permanent: true });
+  if (s.methodId && m.status !== 'ready') throw new Error(`The ${m.playwright} method has not been systematised yet (status: ${m.status}). Open the Method Archive and wait for it, or press "Systematise again".`);
+  const p = m.process;
+  const words = Math.round((s.targetMinutes || (book ? 60 : 30)) * (book ? 155 : 140));
+  const form = book ? 'a book (prose, to be read aloud as an audiobook)' : 'a full-cast radio play';
+  const system = `You are writing ${form} by following ${m.playwright}'s method exactly, as systematised below. Follow the method's principles and rules faithfully; do not substitute generic craft advice. Write original work.\n\n${rulesText(p)}`;
+  const research = project.research ? `Research notes: ${project.research.summary || ''}\nPeriod: ${project.research.period || ''}\nEra and accent: ${project.research.era_accent || ''}` : '';
+  const request = `The request:\n"""${project.prompt}"""\n${brief.style_notes ? `Other wishes: ${brief.style_notes}\n` : ''}${research}\nTarget length: about ${words.toLocaleString()} words.`;
+
+  // 1. The method's planning stages, in order, each building on the last.
+  const notes = [];
+  for (const [i, st] of (p.stages || []).entries()) {
+    await progress(0.05 + (i / Math.max(1, p.stages.length)) * 0.25, `${m.playwright} method: ${st.name}`);
+    const r = await gen.structured({
+      system, operation: 'write_plan', maxTokens: 12000,
+      prompt: `${request}\n\n${notes.length ? `Work so far:\n${notes.map((n) => `## ${n.stage}\n${n.notes}`).join('\n\n')}\n\n` : ''}Now carry out this stage of the method.\nStage: ${st.name}\nPurpose: ${st.purpose}\nHow: ${st.instructions}\nIt must produce: ${st.output}`,
+      schema: { type: 'object', properties: { notes: { type: 'string' } }, required: ['notes'] },
+      fake: () => ({ notes: `Test notes for ${st.name}` }),
+    });
+    notes.push({ stage: st.name, notes: r.notes });
+  }
+  const workSoFar = notes.map((n) => `## ${n.stage}\n${n.notes}`).join('\n\n');
+
+  // 2. The outline: scenes (or chapters) with beats, shaped by the structure rules.
+  await progress(0.32, 'Outlining');
+  const outline = await gen.structured({
+    system, operation: 'write_outline', maxTokens: 16000,
+    prompt: `${request}\n\nPlanning work:\n${workSoFar}\n\nNow outline the whole ${book ? 'book chapter by chapter' : 'play scene by scene'}, following the structure rules. Give each ${book ? 'chapter' : 'scene'} a target length so the total is about ${words} words.`,
+    schema: OUTLINE_SCHEMA,
+    fake: () => ({ title: 'Test Play', logline: 'A test.', characters: [{ name: 'Hateall', description: 'A tory', voice: 'gruff' }, { name: 'Sylla', description: 'A general', voice: 'weary' }], units: [{ heading: 'Scene 1', setting: 'A parlour', characters: ['Hateall', 'Sylla'], purpose: 'Conflict', beats: ['They argue'], target_words: 200 }] }),
+  });
+
+  // 3. Draft each scene or chapter, then 4. revise it against the method's checklist.
+  const drafted = [];
+  for (const [i, u] of outline.units.entries()) {
+    await progress(0.35 + (i / outline.units.length) * 0.6, `Writing ${book ? 'chapter' : 'scene'} ${i + 1} of ${outline.units.length}`);
+    const prev = drafted.slice(-1)[0]?.slice(-3000) || '';
+    const format = book
+      ? 'Write polished prose for reading aloud. Start with the chapter heading on its own line.'
+      : 'Write it as a stage script: the scene heading on its own line, then each speech as "NAME. words", with brief stage directions in square brackets on their own lines (sounds, movements, settings). Use the character names exactly as in the cast.';
+    const draft = await gen.structured({
+      system, operation: 'write_draft', maxTokens: 32000,
+      prompt: `${request}\n\nTitle: ${outline.title}\nLogline: ${outline.logline}\nCast:\n${outline.characters.map((c) => `- ${c.name}: ${c.description} Voice: ${c.voice}`).join('\n')}\n\nPlanning work:\n${workSoFar.slice(0, 20000)}\n\nWhole outline:\n${outline.units.map((x, k) => `${k + 1}. ${x.heading}: ${x.purpose}`).join('\n')}\n\n${prev ? `The end of the previous ${book ? 'chapter' : 'scene'}:\n"""${prev}"""\n\n` : ''}Now write ${book ? 'chapter' : 'scene'} ${i + 1}: ${u.heading}\nSetting: ${u.setting}\nCharacters: ${u.characters.join(', ')}\nPurpose: ${u.purpose}\nBeats:\n- ${u.beats.join('\n- ')}\nAbout ${u.target_words} words. ${format}`,
+      schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+      fake: () => ({ text: `${u.heading}\n\nHATEALL. Then let them die!\n\nSYLLA. I tremble for the deed.` }),
+    });
+    const checklist = p.revision_checklist || [];
+    let text = draft.text;
+    if (checklist.length) {
+      const rev = await gen.structured({
+        system, operation: 'write_revise', maxTokens: 32000,
+        prompt: `Revise this ${book ? 'chapter' : 'scene'} the way ${m.playwright} revises, answering each checklist question honestly and fixing what fails. Keep the format, cast names and length.\n\nChecklist:\n- ${checklist.join('\n- ')}\n\nDraft:\n"""${text}"""`,
+        schema: { type: 'object', properties: { checks: { type: 'array', items: { type: 'object', properties: { question: { type: 'string' }, finding: { type: 'string' } }, required: ['question', 'finding'] } }, text: { type: 'string' } }, required: ['checks', 'text'] },
+        fake: () => ({ checks: [], text }),
+      });
+      if (rev.text?.trim()) text = rev.text;
+    }
+    drafted.push(text);
+  }
+
+  const full = `${outline.title.toUpperCase()}\n\n${book ? '' : `CHARACTERS\n${outline.characters.map((c) => `${c.name} — ${c.description}`).join('\n')}\n\n`}${drafted.join('\n\n')}`;
+  await q(`UPDATE projects SET source=$2, plan = plan || $3, title = CASE WHEN title IN ('','Untitled') THEN $4 ELSE title END, updated_at=now() WHERE id=$1`,
+    [project.id, { origin: 'written', title: outline.title, author: `Written with ${m.playwright}'s method`, text: full },
+      { writing: { method: { id: s.methodId || null, playwright: m.playwright, title: m.title }, notes, outline } }, outline.title]);
+  await q(`UPDATE projects SET plan = jsonb_set(plan, '{brief}', COALESCE(plan->'brief','{}') || $2) WHERE id=$1`, [project.id, { title: outline.title, author: `after ${m.playwright}'s method` }]);
+  await plog(`Written with ${m.playwright}'s method: "${outline.title}", ${outline.units.length} ${book ? 'chapters' : 'scenes'}, about ${full.split(/\s+/).length.toLocaleString()} words.`);
+  return { message: `"${outline.title}": ${outline.units.length} ${book ? 'chapters' : 'scenes'}, ${full.split(/\s+/).length.toLocaleString()} words (${m.playwright} method)` };
+}

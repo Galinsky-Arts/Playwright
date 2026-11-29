@@ -4,8 +4,8 @@ import { q, one, many, log } from '../db.js';
 import { enqueue, register } from '../jobs.js';
 import { STEP_DEFS, stepsFor } from './steps.js';
 
-export async function initSteps(projectId, kind, modes = {}) {
-  const keys = stepsFor(kind);
+export async function initSteps(projectId, kind, modes = {}, mode = 'adapt') {
+  const keys = stepsFor(kind, mode);
   for (let i = 0; i < keys.length; i++) {
     await q(`INSERT INTO steps (project_id, key, ord, mode) VALUES ($1,$2,$3,$4)
              ON CONFLICT (project_id, key) DO UPDATE SET ord=EXCLUDED.ord`, [projectId, keys[i], i, modes[keys[i]] || 'auto']);
