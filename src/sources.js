@@ -94,13 +94,15 @@ export async function fetchText(cand) {
 
 // Wikisource works are often split into subpages; gather them in order.
 async function wikisourceText(title, depth = 0) {
-  const j = await fetchJson(`https://en.wikisource.org/w/api.php?action=parse&format=json&prop=text|links&page=${encodeURIComponent(title)}`, { headers: UA }, 'Wikisource');
+  const j = await fetchJson(`https://en.wikisource.org/w/api.php?action=parse&format=json&redirects=1&prop=text|links&page=${encodeURIComponent(title)}`, { headers: UA }, 'Wikisource');
+  const real = j.parse?.title || title; // the page's actual title (after any redirect)
   const html = j.parse?.text?.['*'] || '';
   let text = htmlToText(html);
   // Many works keep only a contents page at the top and each act or chapter on its own
   // subpage ("Title/Act I"): always gather those, in the order the page lists them.
   if (depth === 0) {
-    const linked = new Set((j.parse?.links || []).map((l) => l['*']).filter((t) => t.startsWith(`${title}/`)));
+    const linked = new Set((j.parse?.links || []).map((l) => l['*']).filter((t) => t.startsWith(`${real}/`) || t.startsWith(`${title}/`)));
+    console.log(`Wikisource "${real}": ${linked.size} subpages`, [...linked].slice(0, 12));
     const ordered = [];
     for (const m of html.matchAll(/href="\/wiki\/([^"#?]+)"/g)) {
       const t = decodeURIComponent(m[1]).replace(/_/g, ' ');
