@@ -154,7 +154,7 @@ export async function mixProject(projectId, progress = () => {}) {
 // clean low end, tame mud, add presence and air, glue compression, a true-peak
 // limiter, then two-pass loudness normalisation to -16 LUFS (spoken-word standard).
 const MASTER_CHAIN = 'highpass=f=30,equalizer=f=250:t=q:w=1.2:g=-1.5,equalizer=f=3500:t=q:w=1.4:g=1.5,' +
-  'equalizer=f=11000:t=h:w=0.7:g=1.5,acompressor=threshold=-20dB:ratio=2:attack=25:release=300:knee=4:makeup=1,' +
+  'highshelf=f=10000:g=1.5,acompressor=threshold=-20dB:ratio=2:attack=25:release=300:knee=4:makeup=1,' +
   'alimiter=limit=0.9:attack=5:release=60:level=false';
 
 export async function masterProject(projectId, progress = () => {}) {

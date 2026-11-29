@@ -85,17 +85,19 @@ async function commonsPick(kind, prompt, seconds) {
   const { structured } = await import('./anthropic.js');
   const { queries } = await structured({
     system: 'You find recordings in the Wikimedia Commons audio archive for a radio drama.',
-    prompt: `Write 3 short search queries (2-4 words each, most specific first) likely to find a ${kind === 'music' ? 'music recording' : 'sound effect recording'} for this cue on Wikimedia Commons:\n"${prompt}"`,
+    prompt: kind === 'music'
+      ? `Wikimedia Commons holds many public-domain and freely licensed performances of classical and traditional music, but few modern library cues. Write 5 search queries (1-4 words each) for a REAL piece or tradition that suits this music cue: name specific period-appropriate composers and works (e.g. "Handel Water Music", "Boyce symphony", "Billings Chester", "fife drum march", "Yankee Doodle fife"), from the most fitting to the most general.\nCue: "${prompt}"`
+      : `Wikimedia Commons sound files are titled simply (e.g. "Door creak.ogg", "Wind.ogg", "Footsteps in snow.ogg", "Horse neigh.ogg"). Write 5 search queries of 1-3 plain words for the main sound in this effect cue, from the most specific to the most general.\nCue: "${prompt}"`,
     schema: { type: 'object', properties: { queries: { type: 'array', items: { type: 'string' } } }, required: ['queries'] },
     maxTokens: 2000, effort: 'low', operation: 'library_search',
   });
   const seen = new Map();
-  for (const q of queries.slice(0, 3)) for (const r of await commonsSearch(q).catch(() => [])) seen.set(r.url, r);
+  for (const q of queries.slice(0, 5)) for (const r of await commonsSearch(q).catch(() => [])) seen.set(r.url, r);
   const cands = [...seen.values()].slice(0, 30);
   if (!cands.length) throw Object.assign(new Error(`No free recording found on Wikimedia Commons for "${prompt.slice(0, 80)}"`), { skippable: true, permanent: true });
   const { index, reason } = await structured({
-    system: 'You choose recordings for a period radio drama. Reject anything anachronistic, spoken-word, or unrelated.',
-    prompt: `Cue (${kind}, about ${Math.round(seconds)} s): "${prompt}"\n\nCandidates:\n${cands.map((c, i) => `[${i}] ${c.title} | ${c.description} | ${c.duration ? `${Math.round(c.duration)} s` : '?'}`).join('\n')}\n\nGive the index of the best fit, or -1 if none truly fits.`,
+    system: 'You choose recordings for a period radio drama. A reasonable approximation is fine: it only has to suit the moment and not jar. Reject only what is plainly anachronistic (e.g. modern instruments, engines), spoken-word, or unrelated.',
+    prompt: `Cue (${kind}, about ${Math.round(seconds)} s): "${prompt}"\n\nCandidates:\n${cands.map((c, i) => `[${i}] ${c.title} | ${c.description} | ${c.duration ? `${Math.round(c.duration)} s` : '?'}`).join('\n')}\n\nGive the index of the best usable recording, or -1 only if every candidate would clearly be wrong.`,
     schema: { type: 'object', properties: { index: { type: 'integer' }, reason: { type: 'string' } }, required: ['index', 'reason'] },
     maxTokens: 2000, effort: 'low', operation: 'library_search',
   });

@@ -40,13 +40,18 @@ export async function impulseFor(key) {
   const sp = spaceOf(key);
   if (!sp.decay) return null;
   fs.mkdirSync(irDir(), { recursive: true });
-  const f = path.join(irDir(), `${key}-v1.wav`);
+  const f = path.join(irDir(), `${key}-v2.wav`);
   if (fs.existsSync(f)) return f;
   const d = sp.decay.toFixed(2), pre = ((sp.predelay || 0) / 1000).toFixed(3);
-  const chan = (seed) => `anoisesrc=d=${d}:c=pink:seed=${seed}:a=0.9,lowpass=f=${sp.lp || 6000},afade=t=out:st=0:d=${d}:curve=exp,adelay=${Math.round((sp.predelay || 0))}`;
-  await run('ffmpeg', ['-y', '-v', 'error', '-filter_complex',
-    `${chan(11)}[l];${chan(29)}[r];[l][r]amerge=inputs=2,atrim=duration=${(Number(d) + Number(pre)).toFixed(3)}[ir]`,
+  // Each channel is rendered to its own file, then the two are joined; older ffmpeg
+  // builds cannot negotiate formats when generators feed amerge inside one graph.
+  const chan = async (seed, out) => run('ffmpeg', ['-y', '-v', 'error', '-f', 'lavfi', '-i', `anoisesrc=d=${d}:c=pink:seed=${seed}:a=0.9:r=44100`,
+    '-af', `aformat=sample_fmts=s16:sample_rates=44100:channel_layouts=mono,lowpass=f=${sp.lp || 6000},afade=t=out:st=0:d=${d}:curve=exp,adelay=${Math.round(sp.predelay || 0)},atrim=duration=${(Number(d) + Number(pre)).toFixed(3)}`,
+    '-c:a', 'pcm_s16le', out]);
+  await chan(11, `${f}.l.wav`); await chan(29, `${f}.r.wav`);
+  await run('ffmpeg', ['-y', '-v', 'error', '-i', `${f}.l.wav`, '-i', `${f}.r.wav`, '-filter_complex', '[0:a][1:a]amerge=inputs=2,aformat=sample_fmts=s16:channel_layouts=stereo[ir]',
     '-map', '[ir]', '-ar', '44100', '-c:a', 'pcm_s16le', `${f}.tmp.wav`]);
+  fs.rmSync(`${f}.l.wav`, { force: true }); fs.rmSync(`${f}.r.wav`, { force: true });
   fs.renameSync(`${f}.tmp.wav`, f);
   return f;
 }
