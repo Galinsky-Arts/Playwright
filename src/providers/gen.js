@@ -37,6 +37,7 @@ export async function speak(voice, line) {
   return voices.speak(voice, line);
 }
 export async function music(provider, args) {
+  if (scape.MUSIC_PROVIDERS[provider]?.awaiting) return scape.music(provider, args);
   if (fake()) return fakeAudio(Math.min(args.seconds || 20, 60), 110);
   return scape.music(provider, args);
 }

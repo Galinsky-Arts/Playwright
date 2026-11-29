@@ -7,6 +7,9 @@ export const MUSIC_PROVIDERS = {
   fal_elevenlabs_music: { label: 'ElevenLabs Music (fal.ai)', needs: 'FAL_KEY', maxSec: 600 },
   fal_stable_audio: { label: 'Stable Audio 2.5 (fal.ai)', needs: 'FAL_KEY', maxSec: 190 },
   minimax_music: { label: 'MiniMax Music', needs: 'MINIMAX_API_KEY', maxSec: 240 },
+  // Mozart AI's API is in early access (keys emailed after applying at mozartai.com/api) and its
+  // reference isn't public, so it stays switched off until the call is written from that reference.
+  mozart_music: { label: 'Mozart AI (API early access: not connected yet)', needs: 'MOZART_API_KEY', maxSec: 300, awaiting: true },
 };
 export const SFX_PROVIDERS = {
   fal_elevenlabs_sfx: { label: 'ElevenLabs Sound Effects (fal.ai)', needs: 'FAL_KEY', maxSec: 22 },
@@ -14,6 +17,7 @@ export const SFX_PROVIDERS = {
 };
 
 export function musicAvailable(p) {
+  if (MUSIC_PROVIDERS[p]?.awaiting) return false;
   if (config.fakeProviders) return true;
   return p.startsWith('fal_') ? !!config.falKey : p === 'minimax_music' ? !!config.minimaxKey : false;
 }
@@ -38,6 +42,7 @@ export async function music(provider, { prompt, seconds }) {
     if (!j.data?.audio) throw new Error('MiniMax music returned no audio');
     return { buffer: Buffer.from(j.data.audio, 'hex'), ext: 'mp3' };
   }
+  if (provider === 'mozart_music') throw new Error('Mozart AI: its API is in early access and its reference is not public yet, so it is not connected. Apply at mozartai.com/api; it is wired up once the key and API reference arrive.');
   throw new Error(`unknown music provider ${provider}`);
 }
 

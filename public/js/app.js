@@ -17,6 +17,7 @@ async function route() {
     if (page === 'studio') { app.classList.add('wide'); return await renderStudio(app, Number(id)); }
     if (page === 'voices') return await renderVoices();
     if (page === 'characters') return await renderCharacters();
+    if (page === 'licences') return await renderLicences();
     return await renderHome();
   } catch (e) { app.innerHTML = `<div class="card error">${esc(e.message)}</div>`; }
 }
@@ -374,4 +375,28 @@ async function renderCharacters() {
   app.querySelectorAll('[data-brief]').forEach((s) => (s.onchange = () => act(null, () => api(`/characters/${s.dataset.brief}`, { method: 'PATCH', body: { voice_brief: s.value } }), 'Saved')));
   app.querySelectorAll('[data-play]').forEach((b) => (b.onclick = () => new Audio(media(b.dataset.play)).play()));
   app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => confirm('Remove this character from the bank?') && act(b, async () => { await api(`/characters/${b.dataset.del}`, { method: 'DELETE' }); route(); })));
+}
+
+// ------------------------------------------------------------ licences
+// Who owns the music each generator makes and whether it can be released, from each company's own
+// terms. A service whose API is licensed differently from its app gets one row for each.
+const LIGHTS = { green: 'Yours to release', yellow: 'Release with a catch', red: 'Not for release', unknown: 'Not known yet' };
+async function renderLicences() {
+  const r = await api('/licences');
+  const row = (x) => `<div class="card lic">
+    <div class="row"><h3 class="grow" style="margin:0">${esc(x.name)}</h3><span class="pill lic-${esc(x.light)}">${esc(LIGHTS[x.light] || x.light)}</span></div>
+    ${x.used ? `<p class="small muted" style="margin:4px 0 0">Used here for: ${esc(x.used)}</p>` : ''}
+    <dl class="lic-dl">
+      <dt>Who owns the output</dt><dd>${esc(x.owner)}</dd>
+      <dt>Commercial use</dt><dd>${esc(x.commercial)}</dd>
+      <dt>Release to Spotify, Apple Music…</dt><dd>${esc(x.release)}</dd>
+      <dt>What you have to do</dt><dd>${esc(x.conditions)}</dd>
+      <dt>What the company keeps</dt><dd>${esc(x.keeps)}</dd>
+    </dl>
+    <p class="small"><b>In short:</b> ${esc(x.why)}</p>
+    <p class="small muted">${esc(x.terms)} · ${(x.links || []).map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc((x.docs || [])[i] || new URL(u).hostname)}</a>`).join(' · ')}${x.provisional ? ' · <i>provisional: summarised from search excerpts, confirm before release</i>' : ''}</p>
+  </div>`;
+  app.innerHTML = `<h2>Music licences</h2>
+    <p class="muted">Who owns the music each generator makes and whether you may release it, from each company’s own terms (last read ${esc(r.checked)}). Where a company licenses its API differently from its app, both are listed. Purely AI-generated audio may not be protected by copyright at all, whatever a service’s terms say. A plain-language summary, not legal advice.</p>
+    ${r.licences.map(row).join('')}`;
 }
