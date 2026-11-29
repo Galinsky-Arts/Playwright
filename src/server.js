@@ -103,6 +103,13 @@ if (process.env.DIAG_PROJECT) {
   const rows = await many(`SELECT seq, track, kind, status, start_ms, duration_ms, params->>'role' AS role, params->>'target_ms' AS target, params->>'pause_after_ms' AS pause, left(text, 50) AS text
                            FROM clips WHERE project_id=$1 ORDER BY start_ms NULLS LAST, seq LIMIT 25`, [Number(process.env.DIAG_PROJECT)]);
   for (const r of rows) console.log('DIAG', JSON.stringify(r));
+  const agg = await many(`SELECT track, (text = '') AS empty, count(*)::int AS n, min(seq) AS first_seq, max(seq) AS last_seq, count(audio_path)::int AS with_audio
+                          FROM clips WHERE project_id=$1 GROUP BY 1,2 ORDER BY 1,2`, [Number(process.env.DIAG_PROJECT)]);
+  for (const r of agg) console.log('DIAG2', JSON.stringify(r));
+  const sample = await many(`SELECT seq, track, kind, params, left(direction, 60) AS dir, emotion, scene_title FROM clips WHERE project_id=$1 AND text = '' ORDER BY seq LIMIT 6`, [Number(process.env.DIAG_PROJECT)]);
+  for (const r of sample) console.log('DIAG3', JSON.stringify(r).slice(0, 400));
+  const ok = await many(`SELECT seq, track, left(text, 60) AS text FROM clips WHERE project_id=$1 AND text <> '' ORDER BY seq LIMIT 4`, [Number(process.env.DIAG_PROJECT)]);
+  for (const r of ok) console.log('DIAG4', JSON.stringify(r));
 }
 
 startWorker();
