@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from '../config.js';
+import { record, guard, PRICES } from '../costs.js';
 
 let client;
 const api = () => {
@@ -23,6 +24,16 @@ function strictify(s) {
 // Common request settings: server-side fallback if a request is declined.
 const common = { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
 
+async function charge(msg, model, operation) {
+  const u = msg.usage || {};
+  const p = PRICES.anthropic[model] || PRICES.anthropic['claude-opus-5-5'];
+  const searches = u.server_tool_use?.web_search_requests || 0;
+  const usd = ((u.input_tokens || 0) * p.in + (u.output_tokens || 0) * p.out + (u.cache_read_input_tokens || 0) * p.cacheRead + (u.cache_creation_input_tokens || 0) * p.cacheWrite) / 1e6
+    + searches * PRICES.anthropic.webSearch;
+  await record({ provider: 'anthropic', operation, units: (u.input_tokens || 0) + (u.output_tokens || 0), unit: 'tokens', usd, estimated: false,
+    detail: { model, input: u.input_tokens, output: u.output_tokens, searches } });
+}
+
 function check(msg) {
   if (msg.stop_reason === 'refusal') {
     const e = new Error(`The model declined this request${msg.stop_details?.explanation ? `: ${msg.stop_details.explanation}` : ''}`);
@@ -32,12 +43,14 @@ function check(msg) {
 }
 
 // JSON that matches `schema`, guaranteed by structured outputs.
-export async function structured({ system, prompt, schema, model = config.llmModel, maxTokens = 64000, effort = 'medium' }) {
+export async function structured({ system, prompt, schema, model = config.llmModel, maxTokens = 64000, effort = 'medium', operation = 'writing' }) {
+  await guard(0.05);
   const msg = await api().beta.messages.stream({
     ...common, model, max_tokens: maxTokens, system,
     messages: [{ role: 'user', content: prompt }],
     output_config: { effort, format: { type: 'json_schema', schema: strictify(schema) } },
   }).finalMessage();
+  await charge(msg, model, operation);
   check(msg);
   const text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
   try { return JSON.parse(text); } catch { throw new Error(`model returned invalid JSON: ${text.slice(0, 200)}`); }
@@ -48,11 +61,13 @@ export async function research({ system, prompt, model = config.researchModel, m
   const messages = [{ role: 'user', content: prompt }];
   const blocks = [];
   for (let turn = 0; turn < 5; turn++) {
+    await guard(0.2);
     const msg = await api().beta.messages.stream({
       ...common, model, max_tokens: 32000, system, messages,
       output_config: { effort },
       tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: maxUses }],
     }).finalMessage();
+    await charge(msg, model, 'research');
     check(msg);
     blocks.push(...msg.content);
     if (msg.stop_reason !== 'pause_turn') break;

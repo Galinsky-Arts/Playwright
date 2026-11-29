@@ -390,3 +390,42 @@ api.post('/clips/:id/upload', upload.single('file'), wrap(async (req, res) => {
   const left = await fillLines(c.project_id, [c], [req.file]);
   res.json({ ok: true, remaining: left });
 }));
+
+// ------------------------------------------------------------ costs
+api.get('/projects/:id/costs', wrap(async (req, res) => {
+  const pid = id(req);
+  const [tot, byProvider, byStep, byOp, recent, p] = await Promise.all([
+    one(`SELECT COALESCE(sum(usd),0)::float AS usd, count(*)::int AS calls, bool_or(estimated) AS has_estimates FROM costs WHERE project_id=$1`, [pid]),
+    many(`SELECT provider, sum(usd)::float AS usd, count(*)::int AS calls FROM costs WHERE project_id=$1 GROUP BY 1 ORDER BY 2 DESC`, [pid]),
+    many(`SELECT COALESCE(step,'(other)') AS step, sum(usd)::float AS usd, count(*)::int AS calls FROM costs WHERE project_id=$1 GROUP BY 1 ORDER BY 2 DESC`, [pid]),
+    many(`SELECT operation, sum(usd)::float AS usd, count(*)::int AS calls, sum(units)::float AS units, max(unit) AS unit FROM costs WHERE project_id=$1 GROUP BY 1 ORDER BY 2 DESC`, [pid]),
+    many(`SELECT created_at, step, provider, operation, units, unit, usd, estimated, detail FROM costs WHERE project_id=$1 ORDER BY id DESC LIMIT 60`, [pid]),
+    one(`SELECT settings->>'budgetUsd' AS budget FROM projects WHERE id=$1`, [pid]),
+  ]);
+  res.json({ total: tot, budget: p?.budget ? Number(p.budget) : null, byProvider, byStep, byOperation: byOp, recent });
+}));
+
+api.get('/costs', wrap(async (req, res) => {
+  const [projects, byProvider, unassigned] = await Promise.all([
+    many(`SELECT p.id, p.title, p.kind, p.status, (p.settings->>'budgetUsd') AS budget, COALESCE(sum(c.usd),0)::float AS usd, count(c.id)::int AS calls
+          FROM projects p LEFT JOIN costs c ON c.project_id=p.id GROUP BY p.id ORDER BY usd DESC`),
+    many(`SELECT provider, sum(usd)::float AS usd, count(*)::int AS calls FROM costs GROUP BY 1 ORDER BY 2 DESC`),
+    one(`SELECT COALESCE(sum(usd),0)::float AS usd FROM costs WHERE project_id IS NULL`),
+  ]);
+  // Live Fish Audio API balance, when the key is set (best effort).
+  let fishBalance = null;
+  if (config.fishKey) {
+    for (const u of ['https://api.fish.audio/wallet/self/api-credit', 'https://api.fish.audio/v1/wallet/self/api-credit']) {
+      try {
+        const r = await fetch(u, { headers: { Authorization: `Bearer ${config.fishKey}` }, signal: AbortSignal.timeout(8000) });
+        if (r.ok) { const j = await r.json(); fishBalance = Number(j.credit ?? j.balance ?? j.api_credit); if (!Number.isNaN(fishBalance)) break; fishBalance = null; }
+      } catch { /* not available */ }
+    }
+  }
+  res.json({ projects, byProvider, unassigned: unassigned.usd, fishBalance });
+}));
+
+api.get('/projects/:id/credits', wrap(async (req, res) => {
+  res.json(await many(`SELECT DISTINCT ON (params->'credit'->>'url') params->'credit' AS credit, track FROM clips
+                       WHERE project_id=$1 AND params ? 'credit' AND status='ready'`, [id(req)]));
+}));

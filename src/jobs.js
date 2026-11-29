@@ -1,5 +1,6 @@
 import { q, one, log } from './db.js';
 import { config } from './config.js';
+import { ctx } from './costs.js';
 
 // A small Postgres-backed job queue. Jobs survive restarts; a job stuck in
 // "running" for 20 minutes (process died) is picked up again.
@@ -37,7 +38,8 @@ async function run(job) {
   const fn = handlers.get(job.type);
   try {
     if (!fn) throw new Error(`no handler for job type ${job.type}`);
-    await fn(job.payload, job);
+    // Costs incurred by this job are charged to its production and step.
+    await ctx.run({ projectId: job.project_id, step: job.payload.stepKey || job.payload.key || job.type }, () => fn(job.payload, job));
     await q(`UPDATE jobs SET status='done', error=NULL, updated_at=now() WHERE id=$1`, [job.id]);
   } catch (e) {
     const retryable = !e.permanent && job.attempts < (job.payload.maxAttempts || 3);

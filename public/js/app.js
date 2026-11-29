@@ -18,6 +18,7 @@ async function route() {
     if (page === 'voices') return await renderVoices();
     if (page === 'characters') return await renderCharacters();
     if (page === 'licences') return await renderLicences();
+    if (page === 'costs') return await renderCosts();
     return await renderHome();
   } catch (e) { app.innerHTML = `<div class="card error">${esc(e.message)}</div>`; }
 }
@@ -156,10 +157,12 @@ async function renderProject(id) {
         ${d.renders.length ? `<div class="card"><h3>Finished files</h3>${d.renders.map((r) => `<div class="row" style="margin:6px 0">
           <audio controls preload="none" src="/api/renders/${r.id}/download" style="flex:1"></audio>
           <a class="btn sm" href="/api/renders/${r.id}/download">Download</a><span class="tiny muted">${fmtTime(r.duration_ms)} · ${ago(r.created_at)}${r.emailed_to ? ' · emailed' : ''}</span></div>`).join('')}</div>` : ''}
+        <div class="card" id="costs"></div>
         <div class="card"><h3>Activity</h3><div class="log">${d.events.map((e) => `<div class="${e.level}">${new Date(e.created_at).toLocaleTimeString()} — ${esc(e.message)}</div>`).join('')}</div></div>
       </div>
     </div>`;
     if (shown) renderDetail(app.querySelector('#detail'), shown, d, m, () => { last = ''; load(); });
+    renderProjectCosts(app.querySelector('#costs'), id).catch(() => {});
 
     app.querySelectorAll('[data-view]').forEach((b) => (b.onclick = () => { view = b.dataset.view; draw(d); }));
     app.querySelectorAll('[data-approve]').forEach((b) => (b.onclick = () => act(b, async () => { await api(`/projects/${id}/steps/${b.dataset.approve}/approve`, { body: {} }); view = null; last = ''; load(); })));
@@ -399,4 +402,37 @@ async function renderLicences() {
   app.innerHTML = `<h2>Music licences</h2>
     <p class="muted">Who owns the music each generator makes and whether you may release it, from each company’s own terms (last read ${esc(r.checked)}). Where a company licenses its API differently from its app, both are listed. Purely AI-generated audio may not be protected by copyright at all, whatever a service’s terms say. A plain-language summary, not legal advice.</p>
     ${r.licences.map(row).join('')}`;
+}
+
+// ------------------------------------------------------------------ costs
+const usd = (x) => `$${(x || 0).toFixed((x || 0) < 1 ? 3 : 2)}`;
+const PROVIDER_NAMES = { anthropic: 'Anthropic (Claude)', fish: 'Fish Audio', fal: 'fal.ai', minimax: 'MiniMax', elevenlabs: 'ElevenLabs', commons: 'Wikimedia Commons (free)' };
+
+async function renderProjectCosts(el, pid) {
+  const c = await api(`/projects/${pid}/costs`);
+  const pct = c.budget ? Math.min(100, (c.total.usd / c.budget) * 100) : 0;
+  el.innerHTML = `<div class="row"><h3 class="grow" style="margin:0">Costs</h3><b style="font-size:20px">${usd(c.total.usd)}</b></div>
+    ${c.budget ? `<div class="bar" title="${pct.toFixed(0)}% of budget"><i style="width:${pct}%;${pct >= 90 ? 'background:var(--red)' : ''}"></i></div><div class="tiny muted">${usd(c.total.usd)} of ${usd(c.budget)} budget</div>` : '<div class="tiny muted">No budget set</div>'}
+    <div class="row" style="margin-top:8px"><span class="small muted">Budget $</span><input id="budget" type="number" min="0" step="1" value="${c.budget ?? ''}" placeholder="none" style="width:100px"><button class="sm" id="bsave">Set</button>
+      <span class="tiny muted">The production pauses when it is reached.</span></div>
+    ${c.byProvider.length ? `<table class="small" style="width:100%;margin-top:10px">${c.byProvider.map((r) => `<tr><td>${esc(PROVIDER_NAMES[r.provider] || r.provider)}</td><td class="muted">${r.calls} calls</td><td style="text-align:right">${usd(r.usd)}</td></tr>`).join('')}</table>` : '<p class="small muted">No paid calls yet.</p>'}
+    ${c.byStep.length ? `<details><summary>By step</summary><table class="small" style="width:100%">${c.byStep.map((r) => `<tr><td>${esc(r.step)}</td><td class="muted">${r.calls}</td><td style="text-align:right">${usd(r.usd)}</td></tr>`).join('')}</table></details>` : ''}
+    ${c.recent.length ? `<details><summary>Recent calls</summary><div class="log">${c.recent.map((r) => `<div>${new Date(r.created_at).toLocaleTimeString()} · ${esc(r.provider)} · ${esc(r.operation)} · ${Math.round(r.units).toLocaleString()} ${esc(r.unit)} · ${usd(r.usd)}${r.estimated ? ' (est.)' : ''}</div>`).join('')}</div></details>` : ''}
+    ${c.total.has_estimates ? '<p class="tiny muted">Anthropic costs are exact token counts. Other providers are estimates from their published prices; check each provider\'s billing page for the final figure.</p>' : ''}`;
+  el.querySelector('#bsave').onclick = (e) => act(e.target, async () => {
+    const v = el.querySelector('#budget').value;
+    await api(`/projects/${pid}`, { method: 'PATCH', body: { settings: { budgetUsd: v === '' ? null : Number(v) } } });
+    renderProjectCosts(el, pid);
+  }, 'Budget saved');
+}
+
+async function renderCosts() {
+  const c = await api('/costs');
+  const total = c.projects.reduce((n, p) => n + p.usd, 0) + c.unassigned;
+  app.innerHTML = `<div class="card"><div class="row"><h1 class="grow" style="margin:0">Costs</h1><b style="font-size:26px">${usd(total)}</b></div>
+    <p class="small muted">Everything Playwright has spent on outside services. Anthropic figures are exact; the others are estimates from published prices.</p>
+    ${c.fishBalance != null ? `<p>Fish Audio API balance: <b>${usd(c.fishBalance)}</b></p>` : ''}
+    <div class="grid2"><div><h3>By production</h3><table class="small" style="width:100%">${c.projects.map((p) => `<tr><td><a href="#/project/${p.id}">${esc(p.title)}</a></td><td class="muted">${p.budget ? `budget ${usd(Number(p.budget))}` : ''}</td><td style="text-align:right">${usd(p.usd)}</td></tr>`).join('')}
+      ${c.unassigned ? `<tr><td class="muted">Voice library and other</td><td></td><td style="text-align:right">${usd(c.unassigned)}</td></tr>` : ''}</table></div>
+    <div><h3>By provider</h3><table class="small" style="width:100%">${c.byProvider.map((r) => `<tr><td>${esc(PROVIDER_NAMES[r.provider] || r.provider)}</td><td class="muted">${r.calls} calls</td><td style="text-align:right">${usd(r.usd)}</td></tr>`).join('')}</table></div></div></div>`;
 }

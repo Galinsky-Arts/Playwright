@@ -18,12 +18,13 @@ export const SFX_PROVIDERS = {
 
 export function musicAvailable(p) {
   if (MUSIC_PROVIDERS[p]?.awaiting) return false;
-  if (config.fakeProviders) return true;
+  if (config.fakeProviders || p === 'commons') return true;
   return p.startsWith('fal_') ? !!config.falKey : p === 'minimax_music' ? !!config.minimaxKey : false;
 }
 
 // Returns { buffer, ext }
 export async function music(provider, { prompt, seconds }) {
+  if (provider === 'commons') return libraryMusic({ prompt, seconds });
   const sec = Math.max(5, Math.min(seconds || 30, MUSIC_PROVIDERS[provider]?.maxSec || 120));
   if (provider === 'fal_elevenlabs_music') {
     const out = await runFal(process.env.FAL_MUSIC_MODEL || 'fal-ai/elevenlabs/music', { prompt, music_length_ms: Math.round(sec * 1000), force_instrumental: true });
@@ -47,6 +48,7 @@ export async function music(provider, { prompt, seconds }) {
 }
 
 export async function sfx(provider, { prompt, seconds }) {
+  if (provider === 'commons') return librarySfx({ prompt, seconds });
   if (provider === 'fal_elevenlabs_sfx') {
     const out = await runFal('fal-ai/elevenlabs/sound-effects/v2', { text: prompt.slice(0, 450), duration_seconds: Math.max(0.5, Math.min(seconds || 4, 22)), prompt_influence: 0.4 });
     return { buffer: await fetchBuffer(audioUrl(out)), ext: 'mp3' };
@@ -57,3 +59,70 @@ export async function sfx(provider, { prompt, seconds }) {
   }
   throw new Error(`unknown sfx provider ${provider}`);
 }
+
+// ---------------------------------------------------------------------------
+// Free library: Wikimedia Commons. Public-domain and openly licensed recordings
+// (no "non-commercial" or "no-derivatives" licences), chosen per cue by the
+// language model and trimmed to length. Each use keeps its credit line.
+const COMMONS = 'https://commons.wikimedia.org/w/api.php';
+const UA = { 'User-Agent': 'PlaywrightStudio/0.1 (audio drama tool)' };
+const OK_LICENSE = /(public domain|^pd|cc0|cc[- ]by(-sa)?[- ]?\d|cc[- ]by(-sa)?$|attribution)/i;
+const BAD_LICENSE = /(nc|nd|non-?commercial|no-?deriv)/i;
+
+async function commonsSearch(query) {
+  const u = `${COMMONS}?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=25&gsrsearch=${encodeURIComponent(`${query} filetype:audio`)}` +
+    '&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiextmetadatafilter=LicenseShortName|ImageDescription|Artist|ObjectName';
+  const j = await fetchJson(u, { headers: UA }, 'Wikimedia Commons search');
+  return Object.values(j.query?.pages || {}).map((p) => {
+    const ii = p.imageinfo?.[0] || {}; const m = ii.extmetadata || {};
+    const strip = (x) => String(x?.value || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    return { title: p.title.replace(/^File:/, ''), url: ii.url, page: ii.descriptionurl, mime: ii.mime, duration: ii.duration || null,
+      license: strip(m.LicenseShortName), artist: strip(m.Artist).slice(0, 120), description: strip(m.ImageDescription).slice(0, 240) };
+  }).filter((r) => r.url && OK_LICENSE.test(r.license) && !BAD_LICENSE.test(r.license));
+}
+
+async function commonsPick(kind, prompt, seconds) {
+  const { structured } = await import('./anthropic.js');
+  const { queries } = await structured({
+    system: 'You find recordings in the Wikimedia Commons audio archive for a radio drama.',
+    prompt: `Write 3 short search queries (2-4 words each, most specific first) likely to find a ${kind === 'music' ? 'music recording' : 'sound effect recording'} for this cue on Wikimedia Commons:\n"${prompt}"`,
+    schema: { type: 'object', properties: { queries: { type: 'array', items: { type: 'string' } } }, required: ['queries'] },
+    maxTokens: 2000, effort: 'low', operation: 'library_search',
+  });
+  const seen = new Map();
+  for (const q of queries.slice(0, 3)) for (const r of await commonsSearch(q).catch(() => [])) seen.set(r.url, r);
+  const cands = [...seen.values()].slice(0, 30);
+  if (!cands.length) throw Object.assign(new Error(`No free recording found on Wikimedia Commons for "${prompt.slice(0, 80)}"`), { skippable: true, permanent: true });
+  const { index, reason } = await structured({
+    system: 'You choose recordings for a period radio drama. Reject anything anachronistic, spoken-word, or unrelated.',
+    prompt: `Cue (${kind}, about ${Math.round(seconds)} s): "${prompt}"\n\nCandidates:\n${cands.map((c, i) => `[${i}] ${c.title} | ${c.description} | ${c.duration ? `${Math.round(c.duration)} s` : '?'}`).join('\n')}\n\nGive the index of the best fit, or -1 if none truly fits.`,
+    schema: { type: 'object', properties: { index: { type: 'integer' }, reason: { type: 'string' } }, required: ['index', 'reason'] },
+    maxTokens: 2000, effort: 'low', operation: 'library_search',
+  });
+  if (index < 0 || !cands[index]) throw Object.assign(new Error(`Nothing on Wikimedia Commons fits "${prompt.slice(0, 80)}" (${reason})`), { skippable: true, permanent: true });
+  return cands[index];
+}
+
+// Download, then trim to the needed length with a fade, so the timeline gets the length it asked for.
+async function commonsFetch(kind, prompt, seconds) {
+  const c = await commonsPick(kind, prompt, seconds);
+  const raw = await fetchBuffer(c.url, { headers: UA }, 'Wikimedia Commons download');
+  const os = await import('node:os'); const fs = await import('node:fs'); const path = await import('node:path');
+  const { run } = await import('../audio.js');
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'commons-'));
+  try {
+    const src = path.join(dir, `in${path.extname(new URL(c.url).pathname) || '.ogg'}`);
+    const out = path.join(dir, 'out.mp3');
+    await fs.promises.writeFile(src, raw);
+    const len = Math.max(1, seconds);
+    await run('ffmpeg', ['-y', '-v', 'error', '-i', src, '-af', `atrim=duration=${len},afade=t=out:st=${Math.max(0, len - Math.min(2, len / 4)).toFixed(2)}:d=${Math.min(2, len / 4).toFixed(2)}`, '-ac', '2', '-b:a', '192k', out]);
+    return { buffer: await fs.promises.readFile(out), ext: 'mp3', credit: { title: c.title, artist: c.artist, license: c.license, url: c.page } };
+  } finally { fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+
+MUSIC_PROVIDERS.commons = { label: 'Free library: Wikimedia Commons (no cost; credits kept)', needs: '', maxSec: 600 };
+SFX_PROVIDERS.commons = { label: 'Free library: Wikimedia Commons (no cost; credits kept)', needs: '', maxSec: 120 };
+const _music = music, _sfx = sfx;
+export { _music as musicPaid, _sfx as sfxPaid };
+export async function libraryMusic(args) { return commonsFetch('music', args.prompt, Math.max(5, args.seconds || 30)); }
+export async function librarySfx(args) { return commonsFetch('sfx', args.prompt, Math.max(1, args.seconds || 4)); }

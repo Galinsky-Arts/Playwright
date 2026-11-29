@@ -37,24 +37,23 @@ async function produce(clip, project) {
     const voice = await one(`SELECT v.* FROM characters c JOIN voices v ON v.id = c.voice_id WHERE c.id=$1`, [clip.character_id]);
     if (!voice) throw Object.assign(new Error(`No voice is assigned to ${p.character_name || 'this character'}. Assign one in the cast list.`), { permanent: true });
     const ch = await one('SELECT performance FROM characters WHERE id=$1', [clip.character_id]);
-    let text = clip.text;
-    if (voice.provider === 'minimax' && p.nonverbal) text = `(${p.nonverbal}) ${text}`;
+    const text = clip.text;
     const params = {
       speed: p.speed ?? ch?.performance?.speed ?? INTENSITY_SPEED[s.intensity] ?? 1,
       pitch: p.pitch ?? ch?.performance?.pitch,
     };
-    const out = await gen.speak(voice, { text, direction: clip.direction, emotion: clip.emotion, params });
+    const out = await gen.speak(voice, { text, direction: clip.direction, emotion: clip.emotion, params: { ...params, nonverbal: p.nonverbal } });
     return ingest(out.buffer, out.ext, `projects/${project.id}/voice`, { speech: true });
   }
   if (clip.track === 'sfx') {
     const seconds = clip.kind === 'ambience' ? Math.max(p.seconds || 15, 10) : p.seconds || 4;
     const out = await gen.sfx(s.sfxProvider || 'fal_elevenlabs_sfx', { prompt: clip.text, seconds });
-    return ingest(out.buffer, out.ext, `projects/${project.id}/sfx`);
+    return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/sfx`)), credit: out.credit };
   }
   if (clip.track === 'music') {
     const seconds = p.target_ms ? Math.ceil(p.target_ms / 1000) : p.seconds || (p.role === 'theme' ? 25 : p.role === 'sting' ? 4 : p.role === 'bed' ? 60 : 10);
     const out = await gen.music(s.musicProvider || 'fal_elevenlabs_music', { prompt: clip.text, seconds });
-    return ingest(out.buffer, out.ext, `projects/${project.id}/music`);
+    return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/music`)), credit: out.credit };
   }
   throw new Error(`unknown track ${clip.track}`);
 }
@@ -67,13 +66,15 @@ register('clip', async ({ clipId, stepKey, relayout }) => {
   await q(`UPDATE clips SET status='generating' WHERE id=$1`, [clipId]);
   const res = await produce(clip, project);
   const takes = clip.audio_path ? [...(clip.takes || []), { audio_path: clip.audio_path, duration_ms: clip.duration_ms, at: new Date() }].slice(-5) : clip.takes;
-  await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now() WHERE id=$1`,
-    [clipId, res.path, res.durationMs, JSON.stringify(takes)]);
+  await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now(),
+             params = CASE WHEN $5::jsonb IS NULL THEN params - 'credit' ELSE params || jsonb_build_object('credit', $5::jsonb) END WHERE id=$1`,
+    [clipId, res.path, res.durationMs, JSON.stringify(takes), res.credit ? JSON.stringify(res.credit) : null]);
   if (relayout) await layout(clip.project_id);
   if (stepKey) await settleFanout(clip.project_id, stepKey);
 });
 
 register('clip:failed', async ({ clipId, stepKey }, err) => {
-  const c = await one(`UPDATE clips SET status='failed', error=$2 WHERE id=$1 RETURNING project_id`, [clipId, String(err.message).slice(0, 1000)]);
+  // A library cue with no fitting recording is skipped (left silent), not a failure.
+  const c = await one(`UPDATE clips SET status=$3, error=$2 WHERE id=$1 RETURNING project_id`, [clipId, String(err.message).slice(0, 1000), err.skippable ? 'skipped' : 'failed']);
   if (c && stepKey) await settleFanout(c.project_id, stepKey);
 });

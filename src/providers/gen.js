@@ -8,6 +8,7 @@ import { run } from '../audio.js';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { record, guard, PRICES } from '../costs.js';
 
 const fake = () => config.fakeProviders;
 
@@ -27,23 +28,56 @@ async function fakeAudio(seconds, freq) {
   return { buffer: b, ext: 'mp3' };
 }
 
+// Estimated price of each kind of call, used for the budget check and the cost log.
+const designPrice = (p) => ({ fish: PRICES.fish.voiceDesign, fal_elevenlabs: PRICES.fal.voiceDesign, minimax: PRICES.minimax.voiceDesign, elevenlabs: PRICES.elevenlabs.voiceDesign }[p] || 0);
+function speechPrice(provider, text, model) {
+  const bytes = Buffer.byteLength(text, 'utf8');
+  if (provider === 'fish') return { usd: (bytes / 1e6) * (PRICES.fish.perMillionBytes[model] ?? PRICES.fish.perMillionBytes.default), units: bytes, unit: 'bytes' };
+  const per1k = { fal_elevenlabs: PRICES.fal.tts, minimax: PRICES.minimax.ttsPer1kChars, elevenlabs: PRICES.elevenlabs.ttsPer1kChars }[provider] || 0;
+  return { usd: (text.length / 1000) * per1k, units: text.length, unit: 'characters' };
+}
+const soundPrice = (provider, seconds, kind) => {
+  if (provider === 'commons') return 0;
+  if (provider === 'minimax_music') return PRICES.minimax.musicPerRequest;
+  return (seconds || 10) * (kind === 'music' ? PRICES.fal.musicPerSecond : PRICES.fal.sfxPerSecond);
+};
+const providerName = (p) => (p.startsWith('fal') ? 'fal' : p.startsWith('minimax') ? 'minimax' : p);
+
 export async function designVoice(provider, args) {
   if (provider === 'fish_app') return voices.design(provider, args);
   if (fake()) { const a = await fakeAudio(2, 300); return { providerVoiceId: `fake-${Date.now()}`, sample: a.buffer, sampleExt: 'mp3' }; }
-  return voices.design(provider, args);
+  const usd = designPrice(provider);
+  await guard(usd);
+  const r = await voices.design(provider, args);
+  await record({ provider: providerName(provider), operation: 'voice_design', units: 1, unit: 'requests', usd, detail: { name: args.name } });
+  if (r.sampleCost) await record({ provider: providerName(provider), operation: 'speech', ...r.sampleCost });
+  return r;
 }
 export async function speak(voice, line) {
   if (fake()) return fakeAudio(Math.min(8, 0.6 + line.text.split(/\s+/).length * 0.33), 180 + (Number(voice.id || 1) * 37) % 300);
-  return voices.speak(voice, line);
+  const sentText = voices.textSentTo(voice, line);
+  const price = speechPrice(voice.provider, sentText, voices.speechModel(voice.provider));
+  await guard(price.usd);
+  const r = await voices.speak(voice, line);
+  await record({ provider: providerName(voice.provider), operation: 'speech', ...price, detail: { model: r.model || voices.speechModel(voice.provider), voice: voice.name } });
+  return r;
 }
 export async function music(provider, args) {
   if (scape.MUSIC_PROVIDERS[provider]?.awaiting) return scape.music(provider, args);
   if (fake()) return fakeAudio(Math.min(args.seconds || 20, 60), 110);
-  return scape.music(provider, args);
+  const usd = soundPrice(provider, args.seconds, 'music');
+  await guard(usd);
+  const r = await scape.music(provider, args);
+  await record({ provider: providerName(provider), operation: 'music', units: args.seconds || 0, unit: 'seconds', usd, estimated: provider !== 'commons', detail: r.credit ? { credit: r.credit } : {} });
+  return r;
 }
 export async function sfx(provider, args) {
   if (fake()) return fakeAudio(Math.min(args.seconds || 3, 10), 800);
-  return scape.sfx(provider, args);
+  const usd = soundPrice(provider, args.seconds, 'sfx');
+  await guard(usd);
+  const r = await scape.sfx(provider, args);
+  await record({ provider: providerName(provider), operation: 'sfx', units: args.seconds || 0, unit: 'seconds', usd, estimated: provider !== 'commons', detail: r.credit ? { credit: r.credit } : {} });
+  return r;
 }
 export const cloneVoice = voices.clone;
 export const listStock = (p, q) => (fake() ? [{ id: 'fake-stock', name: 'Test voice', description: 'test' }] : voices.listStock(p, q));

@@ -114,7 +114,14 @@ async function fishCreateModel(name, description, files, text) {
   for (const f of files) fd.append('voices', new Blob([f.buffer]), f.filename);
   if (text) fd.append('texts', text);
   const j = await fetchJson('https://api.fish.audio/model', { method: 'POST', headers: { Authorization: `Bearer ${config.fishKey}` }, body: fd }, 'Fish create model');
-  return j._id || j.id;
+  const id = j._id || j.id;
+  for (let i = 0; i < 30 && j.state && j.state !== 'trained'; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const m = await fetchJson(`https://api.fish.audio/model/${id}`, { headers: { Authorization: `Bearer ${config.fishKey}` } }, 'Fish model status').catch(() => null);
+    if (!m || m.state === 'trained') break;
+    if (m.state === 'failed') throw new Error('Fish could not build a voice from the designed sample');
+  }
+  return id;
 }
 
 // ---------- stock / library voices ----------
@@ -141,6 +148,15 @@ export async function listStock(provider, query = '') {
 }
 
 // ---------- speak ----------
+// Fish model names: Drama 3 first (its API name has appeared as both of these), then S2 Pro.
+let workingFishModel = null;
+const fishModels = () => [...new Set([workingFishModel, process.env.FISH_TTS_MODEL, 'drama-3', 'drama-3-preview', 's2-pro'].filter(Boolean))];
+export const speechModel = (provider) => (provider === 'fish' ? fishModels()[0] : provider === 'minimax' ? MM_MODEL : provider === 'fal_elevenlabs' ? (process.env.FAL_TTS_MODEL || 'eleven-v3') : provider);
+// The exact text a provider is sent (direction as a bracket cue where supported).
+export function textSentTo(voice, line) {
+  if (voice.provider === 'minimax') return line.params?.nonverbal ? `(${line.params.nonverbal}) ${line.text}` : line.text;
+  return line.direction ? `[${line.direction}] ${line.text}` : line.text;
+}
 // voice: { provider, provider_voice_id, settings }
 // line: { text, direction, emotion, params: { speed, pitch, volume } }
 export async function speak(voice, line) {
@@ -149,7 +165,7 @@ export async function speak(voice, line) {
   const text = line.text;
   if (voice.provider === 'minimax') {
     const body = (withEmotion) => JSON.stringify({
-      model: MM_MODEL, text, stream: false, output_format: 'hex',
+      model: MM_MODEL, text: textSentTo(voice, line), stream: false, output_format: 'hex',
       voice_setting: {
         voice_id: voice.provider_voice_id, speed: clamp(s.speed ?? 1, 0.5, 2), vol: clamp(s.volume ?? 1, 0.1, 10), pitch: Math.round(clamp(s.pitch ?? 0, -12, 12)),
         ...(withEmotion && MM_EMOTIONS.has(line.emotion) && line.emotion !== 'neutral' ? { emotion: line.emotion } : {}),
@@ -166,13 +182,25 @@ export async function speak(voice, line) {
     return { buffer: Buffer.from(j.data.audio, 'hex'), ext: 'mp3' };
   }
   if (voice.provider === 'fish') {
-    const tagged = line.direction ? `[${line.direction}] ${text}` : text;
-    const buf = await fetchBuffer('https://api.fish.audio/v1/tts', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${config.fishKey}`, 'Content-Type': 'application/json', model: process.env.FISH_TTS_MODEL || 's2-pro' },
-      body: JSON.stringify({ text: tagged, reference_id: voice.provider_voice_id, format: 'mp3', prosody: { speed: clamp(s.speed ?? 1, 0.5, 2) } }),
-    }, 'Fish TTS');
-    return { buffer: buf, ext: 'mp3' };
+    // Fish Audio Drama 3: delivery is directed with bracket cues written in the text.
+    const tagged = textSentTo(voice, line);
+    let lastErr;
+    for (const model of fishModels()) {
+      try {
+        const buf = await fetchBuffer('https://api.fish.audio/v1/tts', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${config.fishKey}`, 'Content-Type': 'application/json', model },
+          body: JSON.stringify({ text: tagged, reference_id: voice.provider_voice_id, format: 'mp3', mp3_bitrate: 192, prosody: { speed: clamp(s.speed ?? 1, 0.5, 2) } }),
+        }, `Fish TTS (${model})`);
+        workingFishModel = model;
+        return { buffer: buf, ext: 'mp3', model };
+      } catch (e) {
+        lastErr = e;
+        // Try the next model name only when this one is not recognised.
+        if (!/\b(400|404|422)\b/.test(e.message) || !/model/i.test(e.message)) throw e;
+      }
+    }
+    throw lastErr;
   }
   if (voice.provider === 'elevenlabs') {
     const tagged = line.direction ? `[${line.direction}] ${text}` : text;
