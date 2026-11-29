@@ -96,6 +96,8 @@ if (process.env.BOOT_RERUN) {
       const { rerunFrom } = await import('./pipeline/runner.js');
       await log(b.projectId, tag);
       if (b.settings) await (await import('./db.js')).q('UPDATE projects SET settings = settings || $2 WHERE id=$1', [b.projectId, b.settings]);
+      // resetTracks: throw away these tracks' audio so it is all made again (e.g. a new source).
+      if (b.resetTracks) await (await import('./db.js')).q(`UPDATE clips SET status='pending', audio_path=NULL, duration_ms=NULL, error=NULL, params = params - 'credit' WHERE project_id=$1 AND track = ANY($2)`, [b.projectId, b.resetTracks]);
       await rerunFrom(b.projectId, b.step);
     }
   } catch (e) { console.error('BOOT_RERUN failed:', e.message); }
@@ -108,6 +110,17 @@ if (process.env.DIAG_COMMONS) {
     try { const r = await commonsSearch(qy); console.log('DIAGC', qy, r.length, JSON.stringify(r.slice(0, 2).map((x) => [x.title, x.license]))); }
     catch (e) { console.log('DIAGC', qy, 'ERROR', e.message.slice(0, 400)); }
   }
+}
+
+// DIAG_STABILITY=1 logs each Stability key's credit balance and makes one 2-second test effect.
+if (process.env.DIAG_STABILITY) {
+  const { stabilityBalance, stableAudio } = await import('./providers/soundscape.js');
+  for (const [i, k] of [process.env.STABILITY_API_KEY, process.env.STABILITY_API_KEY_2, process.env.STABILITY_API_KEY_3].entries()) {
+    if (!k) continue;
+    try { console.log('DIAGS key', i + 1, 'credits', await stabilityBalance(k)); } catch (e) { console.log('DIAGS key', i + 1, 'ERROR', e.message.slice(0, 300)); }
+  }
+  try { const r = await stableAudio('a heavy wooden door slams shut', 2, 'sfx'); console.log('DIAGS test effect bytes', r.buffer.length); }
+  catch (e) { console.log('DIAGS test effect ERROR', e.message.slice(0, 400)); }
 }
 
 // DIAG_PROJECT=1 logs the timeline of that project's opening clips.

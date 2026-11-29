@@ -38,10 +38,11 @@ function speechPrice(provider, text, model) {
 }
 const soundPrice = (provider, seconds, kind) => {
   if (provider === 'commons') return 0;
+  if (provider === 'stability_audio') return PRICES.stability.perGeneration;
   if (provider === 'minimax_music') return PRICES.minimax.musicPerRequest;
   return (seconds || 10) * (kind === 'music' ? PRICES.fal.musicPerSecond : PRICES.fal.sfxPerSecond);
 };
-const providerName = (p) => (p.startsWith('fal') ? 'fal' : p.startsWith('minimax') ? 'minimax' : p);
+const providerName = (p) => (p.startsWith('fal') ? 'fal' : p.startsWith('minimax') ? 'minimax' : p.startsWith('stability') ? 'stability' : p);
 
 export async function designVoice(provider, args) {
   if (provider === 'fish_app') return voices.design(provider, args);

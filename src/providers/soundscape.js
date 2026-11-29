@@ -19,12 +19,14 @@ export const SFX_PROVIDERS = {
 export function musicAvailable(p) {
   if (MUSIC_PROVIDERS[p]?.awaiting) return false;
   if (config.fakeProviders || p === 'commons') return true;
+  if (p === 'stability_audio') return !!process.env.STABILITY_API_KEY;
   return p.startsWith('fal_') ? !!config.falKey : p === 'minimax_music' ? !!config.minimaxKey : false;
 }
 
 // Returns { buffer, ext }
 export async function music(provider, { prompt, seconds }) {
   if (provider === 'commons') return libraryMusic({ prompt, seconds });
+  if (provider === 'stability_audio') return stableAudio(prompt, Math.max(5, seconds || 30), 'music');
   const sec = Math.max(5, Math.min(seconds || 30, MUSIC_PROVIDERS[provider]?.maxSec || 120));
   if (provider === 'fal_elevenlabs_music') {
     const out = await runFal(process.env.FAL_MUSIC_MODEL || 'fal-ai/elevenlabs/music', { prompt, music_length_ms: Math.round(sec * 1000), force_instrumental: true });
@@ -49,6 +51,7 @@ export async function music(provider, { prompt, seconds }) {
 
 export async function sfx(provider, { prompt, seconds }) {
   if (provider === 'commons') return librarySfx({ prompt, seconds });
+  if (provider === 'stability_audio') return stableAudio(prompt, Math.max(1, seconds || 4), 'sfx');
   if (provider === 'fal_elevenlabs_sfx') {
     const out = await runFal('fal-ai/elevenlabs/sound-effects/v2', { text: prompt.slice(0, 450), duration_seconds: Math.max(0.5, Math.min(seconds || 4, 22)), prompt_influence: 0.4 });
     return { buffer: await fetchBuffer(audioUrl(out)), ext: 'mp3' };
@@ -150,3 +153,40 @@ export { _music as musicPaid, _sfx as sfxPaid };
 export { commonsSearch };
 export async function libraryMusic(args) { return commonsFetch('music', args.prompt, Math.max(5, args.seconds || 30)); }
 export async function librarySfx(args) { return commonsFetch('sfx', args.prompt, Math.max(1, args.seconds || 4)); }
+
+// ---------------------------------------------------------------------------
+// Stability AI, Stable Audio 2.5: generates sound effects and music from a
+// description. Several keys may be configured (STABILITY_API_KEY, _2, _3); the
+// next is used when one runs out of credit.
+const stabilityKeys = () => [process.env.STABILITY_API_KEY, process.env.STABILITY_API_KEY_2, process.env.STABILITY_API_KEY_3].filter(Boolean);
+let stabilityKeyIndex = 0;
+export async function stabilityBalance(key) {
+  const j = await fetchJson('https://api.stability.ai/v1/user/balance', { headers: { Authorization: `Bearer ${key}` } }, 'Stability balance');
+  return Number(j.credits);
+}
+async function stableAudio(prompt, seconds, kind) {
+  const keys = stabilityKeys();
+  if (!keys.length) throw Object.assign(new Error('No Stability AI key is set (STABILITY_API_KEY)'), { permanent: true });
+  let lastErr;
+  for (let n = 0; n < keys.length; n++) {
+    const key = keys[(stabilityKeyIndex + n) % keys.length];
+    const fd = new FormData();
+    fd.append('prompt', kind === 'music' ? `${prompt}. Instrumental.` : `Sound effect, isolated, no music: ${prompt}`);
+    fd.append('duration', String(Math.max(1, Math.min(190, Math.round(seconds)))));
+    fd.append('output_format', 'mp3');
+    fd.append('model', process.env.STABILITY_AUDIO_MODEL || 'stable-audio-2.5');
+    try {
+      const buf = await fetchBuffer('https://api.stability.ai/v2beta/audio/stable-audio-2/text-to-audio',
+        { method: 'POST', headers: { Authorization: `Bearer ${key}`, Accept: 'audio/*' }, body: fd }, 'Stable Audio');
+      stabilityKeyIndex = (stabilityKeyIndex + n) % keys.length;
+      return { buffer: buf, ext: 'mp3' };
+    } catch (e) {
+      lastErr = e;
+      if (!/\b(402|401|403)\b|credit|balance/i.test(e.message)) throw e; // only switch keys when this one is out of credit
+    }
+  }
+  throw lastErr;
+}
+MUSIC_PROVIDERS.stability_audio = { label: 'Stable Audio 2.5 (Stability AI)', needs: 'STABILITY_API_KEY', maxSec: 190 };
+SFX_PROVIDERS.stability_audio = { label: 'Stable Audio 2.5 (Stability AI)', needs: 'STABILITY_API_KEY', maxSec: 190 };
+export { stableAudio };

@@ -32,6 +32,8 @@ export const PRICES = {
     musicPerSecond: num(env.PRICE_FAL_MUSIC_PER_S, 0.01),
   },
   minimax: { ttsPer1kChars: num(env.PRICE_MINIMAX_TTS_PER_1K, 0.1), musicPerRequest: num(env.PRICE_MINIMAX_MUSIC, 0.15), voiceDesign: 0.05 },
+  // Stable Audio 2.5: 20 Stability credits ($0.20) per generation (estimate).
+  stability: { perGeneration: num(env.PRICE_STABLE_AUDIO, 0.2) },
   elevenlabs: { ttsPer1kChars: num(env.PRICE_ELEVEN_TTS_PER_1K, 0.15), voiceDesign: 0.1 },
 };
 

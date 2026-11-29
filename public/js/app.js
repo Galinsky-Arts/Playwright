@@ -406,7 +406,7 @@ async function renderLicences() {
 
 // ------------------------------------------------------------------ costs
 const usd = (x) => `$${(x || 0).toFixed((x || 0) < 1 ? 3 : 2)}`;
-const PROVIDER_NAMES = { anthropic: 'Anthropic (Claude)', fish: 'Fish Audio', fal: 'fal.ai', minimax: 'MiniMax', elevenlabs: 'ElevenLabs', commons: 'Wikimedia Commons (free)' };
+const PROVIDER_NAMES = { anthropic: 'Anthropic (Claude)', fish: 'Fish Audio', fal: 'fal.ai', minimax: 'MiniMax', elevenlabs: 'ElevenLabs', commons: 'Wikimedia Commons (free)', stability: 'Stability AI (Stable Audio)' };
 
 async function renderProjectCosts(el, pid) {
   const c = await api(`/projects/${pid}/costs`);
