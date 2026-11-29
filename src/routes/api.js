@@ -14,6 +14,7 @@ import { peaks } from '../audio.js';
 import * as gen from '../providers/gen.js';
 import { VOICE_PROVIDERS, available as voiceAvailable } from '../providers/voices.js';
 import { MUSIC_PROVIDERS, SFX_PROVIDERS, musicAvailable } from '../providers/soundscape.js';
+import { LICENCES, LICENCES_CHECKED } from '../licences.js';
 import { save as saveBlob } from '../storage.js';
 import { searchAll, fetchText } from '../sources.js';
 
@@ -39,6 +40,9 @@ api.get('/meta', wrap(async (req, res) => {
     defaults: { radio_play: defaultSettings('radio_play'), audiobook: defaultSettings('audiobook') },
   });
 }));
+
+// ------------------------------------------------------------ licences
+api.get('/licences', (req, res) => res.json({ checked: LICENCES_CHECKED, licences: LICENCES }));
 
 // ------------------------------------------------------------ projects
 api.get('/projects', wrap(async (req, res) => {

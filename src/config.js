@@ -19,6 +19,7 @@ export const config = {
   fishKey: env.FISH_AUDIO_API_KEY,
   elevenKey: env.ELEVENLABS_API_KEY,
   falKey: env.FAL_KEY,
+  mozartKey: env.MOZART_API_KEY,
   // Email
   resendKey: env.RESEND_API_KEY,
   smtpUrl: env.SMTP_URL,               // smtps://user:pass@smtp.gmail.com:465
@@ -35,6 +36,7 @@ export function providerStatus() {
     fish: !!config.fishKey,
     elevenlabs: !!config.elevenKey,
     fal: !!config.falKey || config.fakeProviders,
+    mozart: !!config.mozartKey,
     email: !!(config.resendKey || config.smtpUrl),
   };
 }

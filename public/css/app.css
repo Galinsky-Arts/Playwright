@@ -116,3 +116,13 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .script-line.sel { background: #3a2b16; }
 .clip.awaiting_upload { background-image: repeating-linear-gradient(-45deg, #8fb7ff33 0 6px, transparent 6px 12px) !important; }
 .pill.awaiting_upload { color: #8fb7ff; border-color: #2f4a77; }
+
+/* Licences page */
+.lic-dl { display: grid; grid-template-columns: 220px 1fr; gap: 6px 14px; margin: 12px 0; }
+.lic-dl dt { color: var(--muted, #888); font-size: 13px; }
+.lic-dl dd { margin: 0; }
+@media (max-width: 640px) { .lic-dl { grid-template-columns: 1fr; } .lic-dl dd { margin-bottom: 6px; } }
+.pill.lic-green { background: #1f7a3a; color: #fff; }
+.pill.lic-yellow { background: #b58a00; color: #fff; }
+.pill.lic-red { background: #a3262a; color: #fff; }
+.pill.lic-unknown { background: #666; color: #fff; }
