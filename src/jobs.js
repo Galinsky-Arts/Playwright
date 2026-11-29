@@ -19,7 +19,7 @@ async function claim() {
     WHERE id = (
       SELECT id FROM jobs
       WHERE (status='queued' AND run_after <= now())
-         OR (status='running' AND locked_at < now() - interval '20 minutes')
+         OR (status='running' AND locked_at < now() - interval '5 minutes')
       ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
     RETURNING *`);
 }
@@ -38,8 +38,11 @@ async function run(job) {
   const fn = handlers.get(job.type);
   try {
     if (!fn) throw new Error(`no handler for job type ${job.type}`);
+    // Heartbeat: a long job (a 30-minute mix) keeps its lock fresh, so it is never
+    // mistaken for a dead one and started a second time.
+    const beat = setInterval(() => { q('UPDATE jobs SET locked_at=now() WHERE id=$1', [job.id]).catch(() => {}); }, 60000);
     // Costs incurred by this job are charged to its production and step.
-    await ctx.run({ projectId: job.project_id, step: job.payload.stepKey || job.payload.key || job.type }, () => fn(job.payload, job));
+    try { await ctx.run({ projectId: job.project_id, step: job.payload.stepKey || job.payload.key || job.type }, () => fn(job.payload, job)); } finally { clearInterval(beat); }
     await q(`UPDATE jobs SET status='done', error=NULL, updated_at=now() WHERE id=$1`, [job.id]);
   } catch (e) {
     const retryable = !e.permanent && job.attempts < (job.payload.maxAttempts || 3);

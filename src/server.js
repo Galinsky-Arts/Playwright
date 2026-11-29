@@ -96,6 +96,8 @@ if (process.env.BOOT_RERUN) {
       const { rerunFrom } = await import('./pipeline/runner.js');
       await log(b.projectId, tag);
       if (b.settings) await (await import('./db.js')).q('UPDATE projects SET settings = settings || $2 WHERE id=$1', [b.projectId, b.settings]);
+      // resetSource: fetch the text again (e.g. after a source-fetching fix).
+      if (b.resetSource) await (await import('./db.js')).q(`UPDATE projects SET source = '{}'::jsonb WHERE id=$1`, [b.projectId]);
       // resetTracks: throw away these tracks' audio so it is all made again (e.g. a new source).
       if (b.resetTracks) await (await import('./db.js')).q(`UPDATE clips SET status='pending', audio_path=NULL, duration_ms=NULL, error=NULL, params = params - 'credit' WHERE project_id=$1 AND track = ANY($2)`, [b.projectId, b.resetTracks]);
       await rerunFrom(b.projectId, b.step);

@@ -97,9 +97,17 @@ async function wikisourceText(title, depth = 0) {
   const j = await fetchJson(`https://en.wikisource.org/w/api.php?action=parse&format=json&prop=text|links&page=${encodeURIComponent(title)}`, { headers: UA }, 'Wikisource');
   const html = j.parse?.text?.['*'] || '';
   let text = htmlToText(html);
-  if (depth === 0 && text.length < 4000) {
-    const subs = (j.parse?.links || []).map((l) => l['*']).filter((t) => t.startsWith(`${title}/`)).slice(0, 80);
-    for (const s of subs) text += `\n\n${await wikisourceText(s, 1)}`;
+  // Many works keep only a contents page at the top and each act or chapter on its own
+  // subpage ("Title/Act I"): always gather those, in the order the page lists them.
+  if (depth === 0) {
+    const linked = new Set((j.parse?.links || []).map((l) => l['*']).filter((t) => t.startsWith(`${title}/`)));
+    const ordered = [];
+    for (const m of html.matchAll(/href="\/wiki\/([^"#?]+)"/g)) {
+      const t = decodeURIComponent(m[1]).replace(/_/g, ' ');
+      if (linked.has(t) && !ordered.includes(t)) ordered.push(t);
+    }
+    for (const t of linked) if (!ordered.includes(t)) ordered.push(t);
+    for (const s of ordered.slice(0, 120)) text += `\n\n${await wikisourceText(s, 1)}`;
   }
   return text;
 }

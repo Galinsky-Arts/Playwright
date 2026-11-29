@@ -32,8 +32,9 @@ export function defaultSettings(kind) {
   const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
   return {
     voiceProvider,
-    musicProvider: 'fal_elevenlabs_music',
-    sfxProvider: 'fal_elevenlabs_sfx',
+    // First source that is set up: Stable Audio, then fal.ai.
+    musicProvider: process.env.DEFAULT_MUSIC_PROVIDER || (process.env.STABILITY_API_KEY ? 'stability_audio' : 'fal_elevenlabs_music'),
+    sfxProvider: process.env.DEFAULT_SFX_PROVIDER || (process.env.STABILITY_API_KEY ? 'stability_audio' : 'fal_elevenlabs_sfx'),
     music: kind === 'radio_play',
     sfx: kind === 'radio_play',
     intensity: 'auto',
