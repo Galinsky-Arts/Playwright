@@ -54,7 +54,9 @@ async function run(job) {
   }
 }
 
-export function startWorker() {
+export async function startWorker() {
+  // Single server: anything still marked running was cut off by a restart, so run it again now.
+  await q(`UPDATE jobs SET status='queued', run_after=now() WHERE status='running'`).catch(() => {});
   const timer = setInterval(tick, 1500);
   tick();
   return () => { stopped = true; clearInterval(timer); };

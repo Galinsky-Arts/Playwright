@@ -147,6 +147,24 @@ export async function listStock(provider, query = '') {
   return [];
 }
 
+// Fish limits how many requests may run at once, so calls to it queue here.
+const FISH_MAX = Number(process.env.FISH_CONCURRENCY || 2);
+let fishActive = 0; const fishWaiting = [];
+async function withFishSlot(fn) {
+  if (fishActive >= FISH_MAX) await new Promise((r) => fishWaiting.push(r));
+  fishActive++;
+  try { return await fn(); } finally { fishActive--; fishWaiting.shift()?.(); }
+}
+// Wait and retry when Fish says "too many requests" (concurrency or rate limit).
+async function fishCall(fn) {
+  for (let i = 0; ; i++) {
+    try { return await withFishSlot(fn); } catch (e) {
+      if (!/\b429\b/.test(e.message) || i >= 8) throw e;
+      await new Promise((r) => setTimeout(r, Math.min(60000, 3000 * 2 ** i) + Math.random() * 1000));
+    }
+  }
+}
+
 // ---------- speak ----------
 // Fish model names: Drama 3 first (its API name has appeared as both of these), then S2 Pro.
 let workingFishModel = null;
@@ -187,11 +205,11 @@ export async function speak(voice, line) {
     let lastErr;
     for (const model of fishModels()) {
       try {
-        const buf = await fetchBuffer('https://api.fish.audio/v1/tts', {
+        const buf = await fishCall(() => fetchBuffer('https://api.fish.audio/v1/tts', {
           method: 'POST',
           headers: { Authorization: `Bearer ${config.fishKey}`, 'Content-Type': 'application/json', model },
           body: JSON.stringify({ text: tagged, reference_id: voice.provider_voice_id, format: 'mp3', mp3_bitrate: 192, prosody: { speed: clamp(s.speed ?? 1, 0.5, 2) } }),
-        }, `Fish TTS (${model})`);
+        }, `Fish TTS (${model})`));
         workingFishModel = model;
         return { buffer: buf, ext: 'mp3', model };
       } catch (e) {

@@ -123,7 +123,7 @@ if (process.env.DIAG_PROJECT) {
   for (const p of await many('SELECT id, kind FROM projects')) await initSteps(p.id, p.kind);
 }
 
-startWorker();
+await startWorker();
 keepAwake();
 app.listen(config.port, () => console.log(`Playwright listening on ${config.port}`));
 
