@@ -67,6 +67,8 @@ register('clip', async ({ clipId, stepKey, relayout }) => {
   if (!clip) return;
   const project = await one('SELECT * FROM projects WHERE id=$1', [clip.project_id]);
   if (project.status === 'paused' && stepKey) return;
+  // A step's fan-out never replaces audio a clip already has (only Re-record in the studio does).
+  if (stepKey && !relayout && clip.status === 'ready' && clip.audio_path) return settleFanout(clip.project_id, stepKey);
   await q(`UPDATE clips SET status='generating' WHERE id=$1`, [clipId]);
   const res = await produce(clip, project);
   const takes = clip.audio_path ? [...(clip.takes || []), { audio_path: clip.audio_path, duration_ms: clip.duration_ms, at: new Date() }].slice(-5) : clip.takes;

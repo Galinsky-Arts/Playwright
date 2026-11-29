@@ -99,6 +99,29 @@ if (process.env.BOOT_RERUN) {
       if (b.settings) await (await import('./db.js')).q('UPDATE projects SET settings = settings || $2 WHERE id=$1', [b.projectId, b.settings]);
       // resetSource: fetch the text again (e.g. after a source-fetching fix).
       if (b.resetSource) await (await import('./db.js')).q(`UPDATE projects SET source = '{}'::jsonb WHERE id=$1`, [b.projectId]);
+      // recoverMusic: put back music made before a reset (found from the finished clip jobs
+      // and the audio stored when each finished); a newer take is kept under earlier takes.
+      if (b.recoverMusic) {
+        const { many: m2, one: o2, q: q2 } = await import('./db.js');
+        const { durationMs } = await import('./audio.js');
+        const jobs = await m2(`SELECT (payload->>'clipId')::bigint AS clip_id, updated_at FROM jobs
+                               WHERE type='clip' AND status='done' AND project_id=$1 AND payload->>'stepKey'='music'
+                                 AND updated_at BETWEEN $2 AND $3 ORDER BY updated_at`, [b.projectId, b.recoverMusic.from, b.recoverMusic.to]);
+        const used = new Set(); let restored = 0;
+        for (const j of jobs) {
+          const blob = await o2(`SELECT key FROM blobs WHERE key LIKE $1 AND created_at <= $2 AND created_at >= $2::timestamptz - interval '3 minutes'
+                                 ORDER BY created_at DESC LIMIT 5`, [`projects/${b.projectId}/music/%`, j.updated_at]);
+          if (!blob || used.has(blob.key)) continue;
+          used.add(blob.key);
+          const c = await o2('SELECT audio_path, duration_ms, takes FROM clips WHERE id=$1', [j.clip_id]);
+          if (!c) continue;
+          const takes = c.audio_path && c.audio_path !== blob.key ? [...(c.takes || []), { audio_path: c.audio_path, duration_ms: c.duration_ms, at: new Date() }].slice(-5) : (c.takes || []);
+          await q2(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4 WHERE id=$1`, [j.clip_id, blob.key, await durationMs(blob.key), JSON.stringify(takes)]);
+          restored++;
+        }
+        console.log(`recoverMusic: ${jobs.length} finished music jobs found, ${restored} clips restored`);
+        await log(b.projectId, `Restored ${restored} music cue(s) made earlier with Mureka.`);
+      }
       // resetTracks: throw away these tracks' audio so it is all made again (e.g. a new source).
       if (b.resetTracks) await (await import('./db.js')).q(`UPDATE clips SET status='pending', audio_path=NULL, duration_ms=NULL, error=NULL, params = params - 'credit' WHERE project_id=$1 AND track = ANY($2)`, [b.projectId, b.resetTracks]);
       if (b.step) await rerunFrom(b.projectId, b.step); // without a step: settings change only
