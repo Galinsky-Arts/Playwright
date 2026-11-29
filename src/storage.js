@@ -23,11 +23,23 @@ export function newPath(folder, ext) {
 const MIME = { mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', json: 'application/json', txt: 'text/plain' };
 export const mimeOf = (rel) => MIME[path.extname(rel).slice(1)] || 'application/octet-stream';
 
-// Copy a locally written file into the database.
+const CHUNK = 4 * 1024 * 1024;
+
+// Copy a locally written file into the database, 4 MB at a time so large
+// files never sit in memory whole (the free plan has 512 MB).
 export async function persist(rel) {
-  const buf = await fs.promises.readFile(abs(rel));
-  await q(`INSERT INTO blobs (key, mime, bytes, data) VALUES ($1,$2,$3,$4)
-           ON CONFLICT (key) DO UPDATE SET data=EXCLUDED.data, bytes=EXCLUDED.bytes`, [rel, mimeOf(rel), buf.length, buf]);
+  const file = abs(rel);
+  const size = (await fs.promises.stat(file)).size;
+  await q(`INSERT INTO blobs (key, mime, bytes, data) VALUES ($1,$2,$3,'\\x'::bytea)
+           ON CONFLICT (key) DO UPDATE SET data='\\x'::bytea, bytes=EXCLUDED.bytes`, [rel, mimeOf(rel), size]);
+  const fh = await fs.promises.open(file, 'r');
+  try {
+    const buf = Buffer.alloc(CHUNK);
+    for (let pos = 0; pos < size; pos += CHUNK) {
+      const { bytesRead } = await fh.read(buf, 0, CHUNK, pos);
+      await q('UPDATE blobs SET data = data || $2 WHERE key=$1', [rel, buf.subarray(0, bytesRead)]);
+    }
+  } finally { await fh.close(); }
   return rel;
 }
 
@@ -37,15 +49,30 @@ export async function save(folder, ext, buf) {
   return persist(rel);
 }
 
-// Make sure the file is on local disk (restores it from the DB after a restart).
-export async function ensureLocal(rel) {
+// Make sure the file is on local disk (restores it from the DB after a restart),
+// reading it back in 4 MB slices.
+const restoring = new Map();
+export function ensureLocal(rel) {
   const p = abs(rel);
-  if (fs.existsSync(p)) return p;
-  const row = await one('SELECT data FROM blobs WHERE key=$1', [rel]);
-  if (!row) throw new Error(`missing audio file ${rel}`);
-  await fs.promises.mkdir(path.dirname(p), { recursive: true });
-  await fs.promises.writeFile(p, row.data);
-  return p;
+  if (fs.existsSync(p)) return Promise.resolve(p);
+  if (!restoring.has(rel)) {
+    restoring.set(rel, (async () => {
+      const row = await one('SELECT octet_length(data) AS n FROM blobs WHERE key=$1', [rel]);
+      if (!row) throw new Error(`missing audio file ${rel}`);
+      await fs.promises.mkdir(path.dirname(p), { recursive: true });
+      const tmp = `${p}.part-${process.pid}`;
+      const fh = await fs.promises.open(tmp, 'w');
+      try {
+        for (let pos = 0; pos < row.n; pos += CHUNK) {
+          const r = await one('SELECT substring(data from $2 for $3) AS d FROM blobs WHERE key=$1', [rel, pos + 1, CHUNK]);
+          await fh.write(r.d);
+        }
+      } finally { await fh.close(); }
+      await fs.promises.rename(tmp, p);
+      return p;
+    })().finally(() => restoring.delete(rel)));
+  }
+  return restoring.get(rel);
 }
 
 export async function remove(rel) {
