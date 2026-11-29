@@ -101,6 +101,15 @@ if (process.env.BOOT_RERUN) {
   } catch (e) { console.error('BOOT_RERUN failed:', e.message); }
 }
 
+// DIAG_COMMONS=1 logs a sample Wikimedia Commons search (to check the free library works from here).
+if (process.env.DIAG_COMMONS) {
+  const { commonsSearch } = await import('./providers/soundscape.js');
+  for (const qy of ['fife', 'Handel Water Music', 'door creak']) {
+    try { const r = await commonsSearch(qy); console.log('DIAGC', qy, r.length, JSON.stringify(r.slice(0, 2).map((x) => [x.title, x.license]))); }
+    catch (e) { console.log('DIAGC', qy, 'ERROR', e.message.slice(0, 400)); }
+  }
+}
+
 // DIAG_PROJECT=1 logs the timeline of that project's opening clips.
 if (process.env.DIAG_PROJECT) {
   const { many } = await import('./db.js');

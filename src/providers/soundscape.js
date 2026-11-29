@@ -92,7 +92,9 @@ async function commonsPick(kind, prompt, seconds) {
     maxTokens: 2000, effort: 'low', operation: 'library_search',
   });
   const seen = new Map();
-  for (const q of queries.slice(0, 5)) for (const r of await commonsSearch(q).catch(() => [])) seen.set(r.url, r);
+  let lastErr = null;
+  for (const q of queries.slice(0, 5)) for (const r of await commonsSearch(q).catch((e) => { lastErr = e; return []; })) seen.set(r.url, r);
+  if (!seen.size && lastErr) throw new Error(`Wikimedia Commons search failed: ${lastErr.message.slice(0, 300)}`);
   const cands = [...seen.values()].slice(0, 30);
   if (!cands.length) throw Object.assign(new Error(`No free recording found on Wikimedia Commons for "${prompt.slice(0, 80)}"`), { skippable: true, permanent: true });
   const { index, reason } = await structured({
@@ -126,5 +128,6 @@ MUSIC_PROVIDERS.commons = { label: 'Free library: Wikimedia Commons (no cost; cr
 SFX_PROVIDERS.commons = { label: 'Free library: Wikimedia Commons (no cost; credits kept)', needs: '', maxSec: 120 };
 const _music = music, _sfx = sfx;
 export { _music as musicPaid, _sfx as sfxPaid };
+export { commonsSearch };
 export async function libraryMusic(args) { return commonsFetch('music', args.prompt, Math.max(5, args.seconds || 30)); }
 export async function librarySfx(args) { return commonsFetch('sfx', args.prompt, Math.max(1, args.seconds || 4)); }
