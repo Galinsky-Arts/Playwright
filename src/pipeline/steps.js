@@ -257,18 +257,24 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
 };
 
 // ---------------------------------------------------------------- perform / sfx / music
-STEP_DEFS.perform.run = async ({ project }) => ({ fanout: await enqueueClips(project.id, 'perform', ['voice']) });
+STEP_DEFS.perform.run = async ({ project }) => ({ fanout: await enqueueClips(project.id, 'perform', ['voice']), message: await alreadyMade(project.id, 'voice', 'lines') });
+
+// Shown when a re-run finds every clip of a track already made.
+async function alreadyMade(projectId, track, noun) {
+  const r = await one(`SELECT count(*) FILTER (WHERE status='ready')::int AS ready, count(*) FILTER (WHERE status='failed')::int AS failed FROM clips WHERE project_id=$1 AND track=$2`, [projectId, track]);
+  return `All ${r.ready} ${noun} were already made${r.failed ? `; ${r.failed} still failed (fix them in the studio)` : ''}`;
+}
 
 STEP_DEFS.sfx.run = async ({ project }) => {
   if (!project.settings.sfx) { await q(`UPDATE clips SET status='ready', audio_path=NULL WHERE project_id=$1 AND track='sfx' AND status <> 'ready'`, [project.id]); return { fanout: 0, message: 'Sound effects turned off' }; }
-  return { fanout: await enqueueClips(project.id, 'sfx', ['sfx']) };
+  return { fanout: await enqueueClips(project.id, 'sfx', ['sfx']), message: await alreadyMade(project.id, 'sfx', 'sound effects') };
 };
 
 STEP_DEFS.music.run = async ({ project }) => {
   if (!project.settings.music) return { fanout: 0, message: 'Music turned off' };
   // Size underscore beds to their scenes, now that the speech lengths are known.
   await layout(project.id);
-  return { fanout: await enqueueClips(project.id, 'music', ['music']) };
+  return { fanout: await enqueueClips(project.id, 'music', ['music']), message: await alreadyMade(project.id, 'music', 'music cues') };
 };
 
 // ---------------------------------------------------------------- mix / deliver

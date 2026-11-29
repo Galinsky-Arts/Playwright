@@ -97,6 +97,14 @@ if (process.env.BOOT_RERUN) {
   } catch (e) { console.error('BOOT_RERUN failed:', e.message); }
 }
 
+// DIAG_PROJECT=1 logs the timeline of that project's opening clips.
+if (process.env.DIAG_PROJECT) {
+  const { many } = await import('./db.js');
+  const rows = await many(`SELECT seq, track, kind, status, start_ms, duration_ms, params->>'role' AS role, params->>'target_ms' AS target, params->>'pause_after_ms' AS pause, left(text, 50) AS text
+                           FROM clips WHERE project_id=$1 ORDER BY start_ms NULLS LAST, seq LIMIT 25`, [Number(process.env.DIAG_PROJECT)]);
+  for (const r of rows) console.log('DIAG', JSON.stringify(r));
+}
+
 startWorker();
 keepAwake();
 app.listen(config.port, () => console.log(`Playwright listening on ${config.port}`));
