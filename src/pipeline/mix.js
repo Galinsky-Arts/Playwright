@@ -23,7 +23,17 @@ const DEFAULT_FADES = (c) => {
   return [0, 0];
 };
 
-// items: [{ file, start, gain, fadeIn, fadeOut, loopTo }]; writes `out` (flac).
+// Free hosting gives the server 2 GB of disk in all, so every intermediate is
+// 16-bit FLAC (6 dB of headroom is taken on each clip, before anything is summed,
+// so nothing clips), processed clips are deleted as soon as their batch is
+// rendered, and there is no separate premix file: the master step sums the
+// three layers itself.
+const FMT = ['-ar', '44100', '-c:a', 'flac', '-sample_fmt', 's16'];
+const HEADROOM_DB = -6;
+const rmq = (f) => fs.promises.rm(f, { force: true }).catch(() => {});
+
+// items: [{ file, start, gain, fadeIn, fadeOut, loopTo, temp }]; writes `out` (flac).
+// Temporary inputs (temp: true) are deleted once they have been rendered.
 async function renderLayer(items, out, tmp, onBatch) {
   if (!items.length) return false;
   items.sort((a, b) => a.start - b.start);
@@ -35,7 +45,7 @@ async function renderLayer(items, out, tmp, onBatch) {
       const off = g[0].start;
       const f = path.join(tmp, `g${Date.now()}-${gi}-${Math.random().toString(36).slice(2, 6)}.flac`);
       await renderLayer(g.map((x) => ({ ...x, start: x.start - off })), f, tmp);
-      merged.push({ file: f, start: off, gain: 0, fadeIn: 0, fadeOut: 0 });
+      merged.push({ file: f, start: off, gain: 0, fadeIn: 0, fadeOut: 0, temp: true });
       onBatch?.((gi + 1) / groups.length);
     }
     return renderLayer(merged, out, tmp);
@@ -55,7 +65,8 @@ async function renderLayer(items, out, tmp, onBatch) {
     filters.push(`[${i}:a]${f.join(',')}[a${i}]`);
   });
   filters.push(`${items.map((_, i) => `[a${i}]`).join('')}amix=inputs=${items.length}:duration=longest:dropout_transition=0:normalize=0[out]`);
-  await run('ffmpeg', [...args, '-filter_complex', filters.join(';'), '-map', '[out]', '-ar', '44100', '-c:a', 'flac', '-sample_fmt', 's32', out]);
+  await run('ffmpeg', [...args, '-filter_complex', filters.join(';'), '-map', '[out]', ...FMT, out]);
+  await Promise.all(items.filter((it) => it.temp).map((it) => rmq(it.file)));
   return true;
 }
 
@@ -66,89 +77,107 @@ async function renderLayer(items, out, tmp, onBatch) {
 //     or the actor's dynamics;
 //  2. micro crossfades at both ends, so clip edges never click;
 //  3. the scene's acoustic space (shared reverb + echo), so the cast is in one room.
-// Results are cached on local disk per clip, take and space.
-const CLIP_FX_VERSION = 'v1';
+// The result is a temporary file, deleted once its batch is rendered.
 const MICRO_FADE_IN = 0.012, MICRO_FADE_OUT = 0.03;
 
 async function processClip(c, file, tmpDir) {
   const voice = c.track === 'voice';
   const space = c.params?.space_override || c.params?.space || (voice ? DEFAULT_SPACE : 'dry');
   const inRoom = voice || (c.track === 'sfx' && c.kind !== 'ambience');
-  const key = `${c.id}-${path.basename(c.audio_path, path.extname(c.audio_path))}-${inRoom ? space : 'none'}-${CLIP_FX_VERSION}`;
-  const out = path.join(config.dataDir, 'fx', `${key}.flac`);
-  if (fs.existsSync(out)) return out;
-  fs.mkdirSync(path.dirname(out), { recursive: true });
+  const out = path.join(tmpDir, `c${c.id}-${Math.random().toString(36).slice(2, 8)}.flac`);
   const dur = (c.duration_ms || 1000) / 1000;
   const fades = `afade=t=in:d=${MICRO_FADE_IN},afade=t=out:st=${Math.max(0, dur - MICRO_FADE_OUT).toFixed(3)}:d=${MICRO_FADE_OUT}`;
   const level = voice
     ? 'highpass=f=70,acompressor=threshold=-22dB:ratio=2.5:attack=8:release=150:makeup=2,loudnorm=I=-20:TP=-3:LRA=11,aresample=44100,'
     : '';
   const pre = `${level}${fades}`;
-  const tmp = path.join(tmpDir, `${key}.flac`);
   if (inRoom && space !== 'dry') {
     const g = roomGraph(space, { wetScale: voice ? 1 : 0.6 });
     const ir = g.needsIR ? await impulseFor(space) : null;
-    const graph = g.graph.replace('[0:a]', `[0:a]${pre},`);
-    await run('ffmpeg', ['-y', '-v', 'error', '-i', file, ...(ir ? ['-i', ir] : []), '-filter_complex', graph, '-map', '[out]', '-ar', '44100', '-c:a', 'flac', '-sample_fmt', 's32', tmp]);
+    const graph = g.graph.replace('[0:a]', `[0:a]${pre},`).replace('[out]', '[wet]') + `;[wet]volume=${HEADROOM_DB}dB[out]`;
+    await run('ffmpeg', ['-y', '-v', 'error', '-i', file, ...(ir ? ['-i', ir] : []), '-filter_complex', graph, '-map', '[out]', ...FMT, out]);
   } else {
-    await run('ffmpeg', ['-y', '-v', 'error', '-i', file, '-af', `${pre},aformat=sample_rates=44100:channel_layouts=stereo`, '-ar', '44100', '-c:a', 'flac', '-sample_fmt', 's32', tmp]);
+    await run('ffmpeg', ['-y', '-v', 'error', '-i', file, '-af', `${pre},volume=${HEADROOM_DB}dB,aformat=sample_rates=44100:channel_layouts=stereo`, ...FMT, out]);
   }
-  fs.renameSync(tmp, out);
   return out;
 }
 
-// Mixing: every clip on the timeline, music ducked under speech. The result is an
-// unmastered premix kept on local disk; the Master step turns it into the final file.
-export const premixPath = (projectId) => path.join(config.dataDir, 'premix', `project-${projectId}.flac`);
+// Mixing: every clip on the timeline rendered into three layers (voice, effects,
+// music), kept on local disk. The Master step sums them, ducking the music under
+// speech, and masters the result.
+const layerDir = (projectId) => path.join(config.dataDir, 'premix', `project-${projectId}`);
+const layerFiles = (projectId) => ({ voice: path.join(layerDir(projectId), 'voice.flac'), sfx: path.join(layerDir(projectId), 'sfx.flac'), music: path.join(layerDir(projectId), 'music.flac') });
 
 export async function mixProject(projectId, progress = () => {}) {
   const clips = await many(`SELECT * FROM clips WHERE project_id=$1 AND status='ready' AND audio_path IS NOT NULL AND start_ms IS NOT NULL ORDER BY start_ms`, [projectId]);
   if (!clips.some((c) => c.track === 'voice')) throw new Error('There is no recorded speech to mix yet.');
+  // Only one project's layers are kept on disk at a time.
+  await fs.promises.rm(path.join(config.dataDir, 'premix'), { recursive: true, force: true }).catch(() => {});
+  await fs.promises.rm(path.join(config.dataDir, 'fx'), { recursive: true, force: true }).catch(() => {});
   const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), `mix-${projectId}-`));
+  const dir = layerDir(projectId);
+  fs.mkdirSync(dir, { recursive: true });
+  const f = layerFiles(projectId);
+  const has = {};
   try {
-    const layers = { voice: [], sfx: [], music: [] };
-    for (const [i, c] of clips.entries()) {
-      if (i % 10 === 0) await progress(0.02 + (i / clips.length) * 0.4, `Leveling clips and placing them in their rooms (${i} of ${clips.length})`);
-      const [fi, fo] = DEFAULT_FADES(c);
-      const file = await processClip(c, await ensureLocal(c.audio_path), tmp);
-      const processedDur = await probeMs(file);
-      layers[c.track].push({
-        file, start: c.start_ms, dur: processedDur,
-        gain: DEFAULT_GAIN(c) + (c.gain_db || 0), fadeIn: c.fade_in_ms || fi, fadeOut: c.fade_out_ms || fo,
-        // Beds and ambience are fitted to their scene: trimmed, or looped if too short.
-        trimTo: c.params?.loop && c.params?.target_ms ? c.params.target_ms : 0,
-        loop: !!(c.params?.loop && c.params?.target_ms > (c.duration_ms || 0) + 500),
-      });
+    const tracks = ['voice', 'sfx', 'music'];
+    let done = 0;
+    for (const [ti, track] of tracks.entries()) {
+      const mine = clips.filter((c) => c.track === track);
+      const span = 0.9 / tracks.length;
+      // Process and render in slices so only one slice of processed clips is on disk at once.
+      const parts = [];
+      for (let i = 0; i < mine.length; i += BATCH) {
+        const slice = mine.slice(i, i + BATCH);
+        const items = [];
+        for (const c of slice) {
+          if (done % 10 === 0) await progress(0.02 + ti * span + (i / Math.max(1, mine.length)) * span, `${track === 'voice' ? 'Voices' : track === 'sfx' ? 'Effects' : 'Music'}: leveling clips and placing them in their rooms (${done} of ${clips.length})`);
+          done++;
+          const [fi, fo] = DEFAULT_FADES(c);
+          const file = await processClip(c, await ensureLocal(c.audio_path), tmp);
+          items.push({
+            file, temp: true, start: c.start_ms, dur: await probeMs(file),
+            gain: DEFAULT_GAIN(c) + (c.gain_db || 0), fadeIn: c.fade_in_ms || fi, fadeOut: c.fade_out_ms || fo,
+            // Beds and ambience are fitted to their scene: trimmed, or looped if too short.
+            trimTo: c.params?.loop && c.params?.target_ms ? c.params.target_ms : 0,
+            loop: !!(c.params?.loop && c.params?.target_ms > (c.duration_ms || 0) + 500),
+          });
+        }
+        const off = Math.min(...items.map((x) => x.start));
+        const part = path.join(tmp, `${track}-${i}.flac`);
+        await renderLayer(items.map((x) => ({ ...x, start: x.start - off })), part, tmp);
+        parts.push({ file: part, start: off, gain: 0, fadeIn: 0, fadeOut: 0, temp: true });
+      }
+      has[track] = await renderLayer(parts, `${f[track]}.tmp.flac`, tmp);
+      if (has[track]) fs.renameSync(`${f[track]}.tmp.flac`, f[track]);
     }
-    const f = { voice: path.join(tmp, 'voice.flac'), sfx: path.join(tmp, 'sfx.flac'), music: path.join(tmp, 'music.flac') };
-    await progress(0.45, 'Rendering the voice track');
-    await renderLayer(layers.voice, f.voice, tmp, (x) => progress(0.45 + x * 0.3, 'Rendering the voice track'));
-    await progress(0.75, 'Rendering effects');
-    const hasSfx = await renderLayer(layers.sfx, f.sfx, tmp);
-    await progress(0.82, 'Rendering music');
-    const hasMusic = await renderLayer(layers.music, f.music, tmp);
-    await progress(0.9, 'Ducking music under speech');
-
-    const inputs = ['-i', f.voice]; let chain;
-    if (hasSfx) inputs.push('-i', f.sfx);
-    if (hasMusic) inputs.push('-i', f.music);
-    const mi = hasSfx ? 2 : 1;
-    if (hasMusic) {
-      chain = `[0:a]asplit=2[v1][v2];[${mi}:a][v1]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=450:makeup=1[m];` +
-        `[v2]${hasSfx ? '[1:a]' : ''}[m]amix=inputs=${hasSfx ? 3 : 2}:duration=longest:normalize=0[mx]`;
-    } else if (hasSfx) chain = '[0:a][1:a]amix=inputs=2:duration=longest:normalize=0[mx]';
-    else chain = '[0:a]anull[mx]';
-    // 6 dB of headroom so summed layers never clip before mastering.
-    chain += ';[mx]volume=-6dB[final]';
-    const out = premixPath(projectId);
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    await run('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', chain, '-map', '[final]', '-ac', '2', '-ar', '44100', '-c:a', 'flac', '-sample_fmt', 's32', `${out}.tmp.flac`]);
-    fs.renameSync(`${out}.tmp.flac`, out);
-    return { durationMs: await probeMs(out), path: out };
+    const durationMs = Math.max(...await Promise.all(tracks.filter((t) => has[t]).map((t) => probeMs(f[t]))));
+    fs.writeFileSync(path.join(dir, 'layers.json'), JSON.stringify({ has, durationMs, at: new Date().toISOString() }));
+    return { durationMs, path: dir };
   } finally {
     fs.promises.rm(tmp, { recursive: true, force: true }).catch(() => {});
   }
 }
+
+// The ffmpeg inputs and filter graph that sum the layers into [final], music
+// ducked under speech.
+function sumGraph(projectId) {
+  const f = layerFiles(projectId);
+  const { has, durationMs } = JSON.parse(fs.readFileSync(path.join(layerDir(projectId), 'layers.json'), 'utf8'));
+  const inputs = ['-i', f.voice]; let chain;
+  if (has.sfx) inputs.push('-i', f.sfx);
+  if (has.music) inputs.push('-i', f.music);
+  const mi = has.sfx ? 2 : 1;
+  if (has.music) {
+    // The sidechain copy of the voice is padded to the full length, or the ducker
+    // would stop (and cut the closing music) at the last spoken line.
+    chain = `[0:a]asplit=2[v1][v2];[v1]apad=whole_dur=${((durationMs || 0) / 1000 + 1).toFixed(3)}[vp];[${mi}:a][vp]sidechaincompress=threshold=0.01:ratio=8:attack=15:release=450:makeup=1[m];` +
+      `[v2]${has.sfx ? '[1:a]' : ''}[m]amix=inputs=${has.sfx ? 3 : 2}:duration=longest:normalize=0[final]`;
+  } else if (has.sfx) chain = '[0:a][1:a]amix=inputs=2:duration=longest:normalize=0[final]';
+  else chain = '[0:a]anull[final]';
+  return { inputs, chain };
+}
+const layersReady = (projectId) => fs.existsSync(path.join(layerDir(projectId), 'layers.json'));
 
 // Mastering, as for a music release, on the full mix (after music is in):
 // clean low end, tame mud, add presence and air, glue compression, a true-peak
@@ -158,20 +187,19 @@ const MASTER_CHAIN = 'highpass=f=30,equalizer=f=250:t=q:w=1.2:g=-1.5,equalizer=f
   'alimiter=limit=0.9:attack=5:release=60:level=false';
 
 export async function masterProject(projectId, progress = () => {}) {
-  let src = premixPath(projectId);
-  if (!fs.existsSync(src)) {
+  if (!layersReady(projectId)) {
     // The server restarted since mixing (free hosting keeps no disk): mix again.
-    await progress(0.02, 'Premix not on this server any more; mixing again first');
+    await progress(0.02, 'Mix layers not on this server any more; mixing again first');
     await mixProject(projectId, (f, m) => progress(0.02 + f * 0.5, m));
   }
-  src = premixPath(projectId);
+  const { inputs, chain } = sumGraph(projectId);
   await progress(0.55, 'Mastering: measuring loudness');
-  const measure = await runStderr(['-hide_banner', '-i', src, '-af', `${MASTER_CHAIN},loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json`, '-f', 'null', '-']);
+  const measure = await runStderr(['-hide_banner', ...inputs, '-filter_complex', `${chain};[final]${MASTER_CHAIN},loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[o]`, '-map', '[o]', '-f', 'null', '-']);
   const m = JSON.parse(measure.slice(measure.lastIndexOf('{'), measure.lastIndexOf('}') + 1));
   await progress(0.75, 'Mastering: EQ, compression, limiting, loudness');
   const out = newPath(`projects/${projectId}/renders`, 'mp3');
   const ln = `loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true`;
-  await run('ffmpeg', ['-y', '-v', 'error', '-i', src, '-af', `${MASTER_CHAIN},${ln},aresample=44100`, '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '192k', abs(out)]);
+  await run('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', `${chain};[final]${MASTER_CHAIN},${ln},aresample=44100[o]`, '-map', '[o]', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '192k', abs(out)]);
   await progress(0.95, 'Saving');
   await persist(out);
   const durationMs = await probeMs(abs(out));
