@@ -222,7 +222,21 @@ async function trimWithFade(buffer, ext, seconds) {
     return await fs.promises.readFile(out);
   } finally { fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }
-export async function murekaMusic({ prompt, seconds }) {
+// Mureka allows one request at a time per key: cues queue here, and a 429 waits and retries.
+let murekaChain = Promise.resolve();
+export function murekaMusic(args) {
+  const run = murekaChain.then(async () => {
+    for (let i = 0; ; i++) {
+      try { return await murekaMusicOnce(args); } catch (e) {
+        if (!/\b429\b/.test(e.message) || i >= 8) throw e;
+        await new Promise((r) => setTimeout(r, Math.min(90000, 10000 * 2 ** i)));
+      }
+    }
+  });
+  murekaChain = run.catch(() => {});
+  return run;
+}
+async function murekaMusicOnce({ prompt, seconds }) {
   if (!process.env.MUREKA_API_KEY) throw Object.assign(new Error('MUREKA_API_KEY is not set'), { permanent: true });
   const task = await murekaRequest('POST', '/v1/instrumental/generate', { model: process.env.MUREKA_MODEL || 'auto', prompt: prompt.slice(0, 1024) });
   const id = task.id || task.task_id;
