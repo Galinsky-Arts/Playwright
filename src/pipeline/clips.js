@@ -13,8 +13,9 @@ export async function enqueueClips(projectId, stepKey, tracks) {
                            WHERE project_id=$1 AND track = ANY($2) AND (status <> 'ready' OR audio_path IS NULL) AND text <> ''
                            RETURNING id`, [projectId, tracks]);
   for (const r of rows) await enqueue('clip', { clipId: r.id, stepKey, maxAttempts: 4 }, { projectId });
-  // Clips with nothing to say count as settled.
-  await q(`UPDATE clips SET status='ready' WHERE project_id=$1 AND track = ANY($2) AND text = ''`, [projectId, tracks]);
+  // A clip with no words or prompt is a script problem: flag it rather than hiding it.
+  await q(`UPDATE clips SET status='failed', error='This clip has no words or prompt. Type them in, then re-record.'
+           WHERE project_id=$1 AND track = ANY($2) AND text = '' AND audio_path IS NULL`, [projectId, tracks]);
   return rows.length;
 }
 

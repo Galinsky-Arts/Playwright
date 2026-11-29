@@ -110,6 +110,7 @@ Rules:
 - Use the cast-list name for every character on it (match exactly). A speaking character missing from the cast list keeps their own name from the speech heading (never reassign their lines to someone else). Use "Announcer" for narration.
 - Music cues: "theme" (opening/closing), "transition" (between scenes, 5–12 s), "bed" (quiet underscore for a scene), "sting" (2–4 s dramatic punctuation). Write each music prompt for an instrumental generator, naming period-correct instruments and mood, never anachronistic styles.
 - Sound effects: a vivid, specific description for a sound-effect generator; "placement" foreground (plays, then dialogue continues) or background (ambience under dialogue).
+- Every "line" and "narration" cue must contain the spoken words in "text", and every "sfx" and "music" cue its generator prompt in "prompt". A cue without them is useless.
 - Put anything the client should know (e.g. an instruction that conflicts with the scholarship) in "flags".`;
 
 export const adaptPrompt = (p, text, i, n, prev) => {
@@ -143,21 +144,23 @@ export const ADAPT_SCHEMA = {
         type: 'object',
         properties: {
           type: { type: 'string', enum: ['scene', 'line', 'narration', 'sfx', 'music'] },
-          scene: { type: 'integer' },
+          scene: { type: 'integer', description: 'Scene number for "scene" cues; 0 on other cues' },
           scene_title: { type: 'string' },
           character: { type: 'string', description: 'For line/narration' },
           text: { type: 'string', description: 'Spoken words (line/narration)' },
           direction: { type: 'string' },
-          emotion: { type: 'string', enum: ['neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'] },
-          nonverbal: { type: 'string', enum: ['laughs', 'chuckle', 'coughs', 'clear-throat', 'groans', 'breath', 'gasps', 'sighs', 'snorts', 'sniffs'], description: 'Optional sound the actor makes before the line' },
+          emotion: { type: 'string', enum: ['', 'neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'] },
+          nonverbal: { type: 'string', enum: ['', 'laughs', 'chuckle', 'coughs', 'clear-throat', 'groans', 'breath', 'gasps', 'sighs', 'snorts', 'sniffs'], description: 'Optional sound the actor makes before the line' },
           prompt: { type: 'string', description: 'Generator prompt (sfx/music)' },
           seconds: { type: 'number', description: 'Length for sfx/music' },
-          role: { type: 'string', enum: ['theme', 'transition', 'bed', 'sting'] },
-          placement: { type: 'string', enum: ['foreground', 'background'] },
-          pause_after_ms: { type: 'integer' },
+          role: { type: 'string', enum: ['', 'theme', 'transition', 'bed', 'sting'] },
+          placement: { type: 'string', enum: ['', 'foreground', 'background'] },
+          pause_after_ms: { type: 'integer', description: 'Extra pause after this cue in ms; 0 for the default' },
           overlap_prev: { type: 'boolean', description: 'Line interrupts the previous one' },
         },
-        required: ['type'],
+        // Every field is required (structured outputs otherwise lets the model leave out the words).
+        // Fields that do not apply to a cue get "" or 0.
+        required: ['type', 'scene', 'scene_title', 'character', 'text', 'direction', 'emotion', 'nonverbal', 'prompt', 'seconds', 'role', 'placement', 'pause_after_ms', 'overlap_prev'],
       },
     },
     edits: { type: 'array', items: { type: 'object', properties: { original: { type: 'string' }, replacement: { type: 'string' }, reason: { type: 'string' } }, required: ['original', 'replacement'] } },

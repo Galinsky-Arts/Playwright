@@ -122,12 +122,21 @@ async function adaptRadioPlay({ project, progress, log }) {
   const cues = []; const edits = []; const flags = [];
   for (let i = 0; i < pieces.length; i++) {
     await progress(i / pieces.length, `Adapting part ${i + 1} of ${pieces.length}`);
-    const out = await gen.structured({
-      system: P.ADAPT_SYSTEM,
-      prompt: P.adaptPrompt(project, pieces[i], i, pieces.length, cues.slice(-6)),
-      schema: P.ADAPT_SCHEMA,
-      fake: () => P.fakeAdapt(i, pieces.length),
-    });
+    // Check each part before accepting it: every spoken cue needs words, every sound a prompt.
+    let out, bad = [];
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      out = await gen.structured({
+        system: P.ADAPT_SYSTEM,
+        prompt: P.adaptPrompt(project, pieces[i], i, pieces.length, cues.slice(-6)),
+        schema: P.ADAPT_SCHEMA,
+        fake: () => P.fakeAdapt(i, pieces.length),
+      });
+      bad = out.cues.filter((c) => (['line', 'narration'].includes(c.type) && !c.text?.trim()) || (['sfx', 'music'].includes(c.type) && !(c.prompt || c.text)?.trim()));
+      const spoken = out.cues.filter((c) => ['line', 'narration'].includes(c.type)).length;
+      if (spoken > 0 && !bad.length) break;
+      await log(`Part ${i + 1}: ${bad.length} of ${out.cues.length} cues came back without words or prompts${spoken ? '' : ' (and no spoken lines at all)'}; asking again (attempt ${attempt}).`, 'warn');
+      if (attempt === 3) throw new Error(`Part ${i + 1} of the script kept coming back incomplete (${bad.length} empty cues). Run this step again.`);
+    }
     cues.push(...out.cues); edits.push(...(out.edits || [])); flags.push(...(out.flags || []));
   }
   await writeCues(project, cues);
@@ -200,6 +209,10 @@ async function writeCues(project, cues) {
   let scene = 0, sceneTitle = '';
   for (let i = 0; i < cues.length; i++) {
     const c = cues[i];
+    // Structured output fills unused fields with "" or 0: treat those as "not set".
+    for (const k of ['role', 'placement', 'nonverbal', 'emotion', 'character', 'prompt', 'direction']) if (c[k] === '') delete c[k];
+    for (const k of ['seconds', 'pause_after_ms', 'pause_before_ms', 'scene']) if (!c[k]) delete c[k];
+    if (c.overlap_prev === false) delete c.overlap_prev;
     if (c.type === 'scene') { scene = c.scene ?? scene + 1; sceneTitle = c.scene_title || c.text || ''; continue; }
     if (c.scene != null) scene = c.scene;
     if (c.scene_title) sceneTitle = c.scene_title;
