@@ -20,6 +20,7 @@ export function musicAvailable(p) {
   if (MUSIC_PROVIDERS[p]?.awaiting) return false;
   if (config.fakeProviders || p === 'commons') return true;
   if (p === 'stability_audio') return !!process.env.STABILITY_API_KEY;
+  if (p === 'mureka_music') return !!process.env.MUREKA_API_KEY;
   return p.startsWith('fal_') ? !!config.falKey : p === 'minimax_music' ? !!config.minimaxKey : false;
 }
 
@@ -27,6 +28,7 @@ export function musicAvailable(p) {
 export async function music(provider, { prompt, seconds }) {
   if (provider === 'commons') return libraryMusic({ prompt, seconds });
   if (provider === 'stability_audio') return stableAudio(prompt, Math.max(5, seconds || 30), 'music');
+  if (provider === 'mureka_music') return murekaMusic({ prompt, seconds });
   const sec = Math.max(5, Math.min(seconds || 30, MUSIC_PROVIDERS[provider]?.maxSec || 120));
   if (provider === 'fal_elevenlabs_music') {
     const out = await runFal(process.env.FAL_MUSIC_MODEL || 'fal-ai/elevenlabs/music', { prompt, music_length_ms: Math.round(sec * 1000), force_instrumental: true });
@@ -190,3 +192,54 @@ async function stableAudio(prompt, seconds, kind) {
 MUSIC_PROVIDERS.stability_audio = { label: 'Stable Audio 2.5 (Stability AI)', needs: 'STABILITY_API_KEY', maxSec: 190 };
 SFX_PROVIDERS.stability_audio = { label: 'Stable Audio 2.5 (Stability AI)', needs: 'STABILITY_API_KEY', maxSec: 190 };
 export { stableAudio };
+
+// ---------------------------------------------------------------------------
+// Mureka instrumentals (same API calls as Instrument Omega's server/mureka.js).
+// Mureka writes whole pieces; short cues are cut from the start with a fade.
+const MUREKA = (process.env.MUREKA_BASE_URL || 'https://api.mureka.ai').replace(/\/$/, '');
+async function murekaRequest(method, urlPath, json) {
+  const res = await fetch(MUREKA + urlPath, {
+    method, headers: { Authorization: `Bearer ${process.env.MUREKA_API_KEY}`, ...(json ? { 'Content-Type': 'application/json' } : {}) },
+    body: json ? JSON.stringify(json) : undefined, signal: AbortSignal.timeout(120000),
+  });
+  const text = await res.text(); let data; try { data = JSON.parse(text); } catch { data = { raw: text }; }
+  if (!res.ok) {
+    const e = new Error(`Mureka ${res.status}: ${(data.error && data.error.message) || data.message || text.slice(0, 300)}`);
+    if (res.status >= 400 && res.status < 500 && res.status !== 429) e.permanent = true;
+    throw e;
+  }
+  return data;
+}
+async function trimWithFade(buffer, ext, seconds) {
+  const os = await import('node:os'); const fs = await import('node:fs'); const path = await import('node:path');
+  const { run } = await import('../audio.js');
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'trim-'));
+  try {
+    const src = path.join(dir, `in.${ext}`); const out = path.join(dir, 'out.mp3');
+    await fs.promises.writeFile(src, buffer);
+    const len = Math.max(1, seconds), fade = Math.min(3, len / 4);
+    await run('ffmpeg', ['-y', '-v', 'error', '-i', src, '-af', `atrim=duration=${len},afade=t=out:st=${(len - fade).toFixed(2)}:d=${fade.toFixed(2)}`, '-ac', '2', '-b:a', '192k', out]);
+    return await fs.promises.readFile(out);
+  } finally { fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
+export async function murekaMusic({ prompt, seconds }) {
+  if (!process.env.MUREKA_API_KEY) throw Object.assign(new Error('MUREKA_API_KEY is not set'), { permanent: true });
+  const task = await murekaRequest('POST', '/v1/instrumental/generate', { model: process.env.MUREKA_MODEL || 'auto', prompt: prompt.slice(0, 1024) });
+  const id = task.id || task.task_id;
+  if (!id) throw new Error(`Mureka returned no task id: ${JSON.stringify(task).slice(0, 200)}`);
+  const t0 = Date.now();
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const t = await murekaRequest('GET', `/v1/instrumental/query/${encodeURIComponent(id)}`);
+    if (t.status === 'succeeded') {
+      const url = t.choices?.[0]?.url || t.choices?.[0]?.mp3_url;
+      if (!url) throw new Error('Mureka finished but returned no audio');
+      const raw = await fetchBuffer(url, {}, 'Mureka download');
+      const full = !seconds || seconds >= 600;
+      return { buffer: full ? raw : await trimWithFade(raw, 'mp3', seconds), ext: 'mp3' };
+    }
+    if (['failed', 'timeouted', 'cancelled'].includes(t.status)) throw new Error(`Mureka could not make this cue: ${t.failed_reason || t.status}`);
+    if (Date.now() - t0 > 15 * 60 * 1000) throw new Error('Mureka took longer than 15 minutes');
+  }
+}
+MUSIC_PROVIDERS.mureka_music = { label: 'Mureka (instrumental)', needs: 'MUREKA_API_KEY', maxSec: 300 };

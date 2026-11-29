@@ -105,6 +105,9 @@ register('step', async ({ projectId, key }) => {
   const def = STEP_DEFS[key];
   const project = await one('SELECT * FROM projects WHERE id=$1', [projectId]);
   if (!project || project.status === 'paused') return;
+  // A re-run may have reset this step since the job was queued: then this job is stale.
+  const cur = await one('SELECT status FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
+  if (!cur || !['queued', 'running'].includes(cur.status)) return;
   await setStep(projectId, key, { status: 'running', started_at: new Date(), message: 'Working…', error: null });
   await log(projectId, `${def.label}: started.`);
   const progress = (frac, message) => setStep(projectId, key, { progress: frac, message });

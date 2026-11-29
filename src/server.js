@@ -85,8 +85,9 @@ if (process.env.BOOT_PROJECT) {
 // BOOT_RERUN='{"projectId":1,"step":"adapt","once":"some-token"}' re-runs a step once per token
 // (for operators without HTTP access to the app).
 if (process.env.BOOT_RERUN) {
+  for (const b of [].concat(JSON.parse(process.env.BOOT_RERUN))) {
   try {
-    const b = JSON.parse(process.env.BOOT_RERUN);
+    
     const tag = `Operator re-run (${b.once}) from step "${b.step}".`;
     // "requires": wait (do nothing) until that setting exists, e.g. a provider key you will add.
     const missing = (b.requires || []).filter((k) => !process.env[k]);
@@ -100,9 +101,10 @@ if (process.env.BOOT_RERUN) {
       if (b.resetSource) await (await import('./db.js')).q(`UPDATE projects SET source = '{}'::jsonb WHERE id=$1`, [b.projectId]);
       // resetTracks: throw away these tracks' audio so it is all made again (e.g. a new source).
       if (b.resetTracks) await (await import('./db.js')).q(`UPDATE clips SET status='pending', audio_path=NULL, duration_ms=NULL, error=NULL, params = params - 'credit' WHERE project_id=$1 AND track = ANY($2)`, [b.projectId, b.resetTracks]);
-      await rerunFrom(b.projectId, b.step);
+      if (b.step) await rerunFrom(b.projectId, b.step); // without a step: settings change only
     }
   } catch (e) { console.error('BOOT_RERUN failed:', e.message); }
+  }
 }
 
 // DIAG_COMMONS=1 logs a sample Wikimedia Commons search (to check the free library works from here).

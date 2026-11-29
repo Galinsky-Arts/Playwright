@@ -33,7 +33,8 @@ export function defaultSettings(kind) {
   return {
     voiceProvider,
     // First source that is set up: Stable Audio, then fal.ai.
-    musicProvider: process.env.DEFAULT_MUSIC_PROVIDER || (process.env.STABILITY_API_KEY ? 'stability_audio' : 'fal_elevenlabs_music'),
+    // Music: Mureka by default (Mozart AI once its API is connected); effects: Stable Audio.
+    musicProvider: process.env.DEFAULT_MUSIC_PROVIDER || (process.env.MUREKA_API_KEY ? 'mureka_music' : 'fal_elevenlabs_music'),
     sfxProvider: process.env.DEFAULT_SFX_PROVIDER || (process.env.STABILITY_API_KEY ? 'stability_audio' : 'fal_elevenlabs_sfx'),
     music: kind === 'radio_play',
     sfx: kind === 'radio_play',
