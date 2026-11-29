@@ -88,7 +88,10 @@ if (process.env.BOOT_RERUN) {
   try {
     const b = JSON.parse(process.env.BOOT_RERUN);
     const tag = `Operator re-run (${b.once}) from step "${b.step}".`;
-    if (!(await one('SELECT 1 FROM events WHERE project_id=$1 AND message=$2', [b.projectId, tag]))) {
+    // "requires": wait (do nothing) until that setting exists, e.g. a provider key you will add.
+    const missing = (b.requires || []).filter((k) => !process.env[k]);
+    if (missing.length) console.log(`BOOT_RERUN waiting for ${missing.join(', ')}`);
+    else if (!(await one('SELECT 1 FROM events WHERE project_id=$1 AND message=$2', [b.projectId, tag]))) {
       const { log } = await import('./db.js');
       const { rerunFrom } = await import('./pipeline/runner.js');
       await log(b.projectId, tag);
