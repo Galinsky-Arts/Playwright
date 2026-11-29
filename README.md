@@ -21,7 +21,7 @@ The **studio** is a multitrack timeline. Click any clip to change its words or d
 |---|---|---|
 | Language model + research | Anthropic | `ANTHROPIC_API_KEY` (`LLM_MODEL`, `RESEARCH_MODEL`) |
 | Voices (design, clone, speak) | MiniMax, Fish Audio, ElevenLabs, ElevenLabs via fal.ai | `MINIMAX_API_KEY`, `FISH_AUDIO_API_KEY`, `ELEVENLABS_API_KEY`, `FAL_KEY` |
-| Music | ElevenLabs Music / Stable Audio via fal.ai, MiniMax Music | `FAL_KEY`, `MINIMAX_API_KEY` |
+| Music | ElevenLabs Music / Stable Audio via fal.ai, MiniMax Music; Mozart AI once its early-access API is granted (apply at mozartai.com/api) | `FAL_KEY`, `MINIMAX_API_KEY`, `MOZART_API_KEY` |
 | Sound effects | ElevenLabs SFX / Stable Audio via fal.ai | `FAL_KEY` |
 | Email | Resend or any SMTP server | `RESEND_API_KEY` + `MAIL_FROM`, or `SMTP_URL` |
 
@@ -36,3 +36,7 @@ DATABASE_URL=postgres://... FAKE_PROVIDERS=1 npm start
 ```
 
 `FAKE_PROVIDERS=1` swaps every outside service for synthetic text and tones, so the whole pipeline can be tried without keys.
+
+## Licences
+
+The **Licences** page lists who owns the music each generator makes and whether it can be released, from each company's own terms (`src/licences.js`). Where a company licenses its API differently from its app, or a model is reached through fal rather than its maker's own API, each gets its own row.
