@@ -71,7 +71,8 @@ api.get('/projects/:id', wrap(async (req, res) => {
   const [steps, cast, counts, events, renders] = await Promise.all([
     many('SELECT * FROM steps WHERE project_id=$1 ORDER BY ord', [pid]),
     many(`SELECT c.*, v.name AS voice_name, v.provider AS voice_provider, v.sample_path AS voice_sample,
-            (SELECT count(*)::int FROM clips k WHERE k.project_id=$1 AND k.character_id=c.id) AS lines
+            (SELECT count(*)::int FROM clips k WHERE k.project_id=$1 AND k.character_id=c.id) AS lines,
+            (SELECT count(*)::int FROM clips k WHERE k.project_id=$1 AND k.character_id=c.id AND k.status IN ('awaiting_upload','failed') AND k.track='voice') AS waiting
           FROM project_cast pc JOIN characters c ON c.id=pc.character_id LEFT JOIN voices v ON v.id=c.voice_id
           WHERE pc.project_id=$1 ORDER BY lines DESC`, [pid]),
     many(`SELECT track, status, count(*)::int AS n FROM clips WHERE project_id=$1 GROUP BY 1,2`, [pid]),
@@ -305,3 +306,83 @@ api.post('/characters/:id/design', wrap(async (req, res) => {
   res.json(v);
 }));
 api.delete('/characters/:id', wrap(async (req, res) => { await q('DELETE FROM characters WHERE id=$1', [id(req)]); res.json({ ok: true }); }));
+
+// ------------------------------------------------------------ lines recorded outside the app (Fish Audio app)
+// Script for one character (or every app-voiced character), ready to paste into the
+// Fish Audio app. Delivery directions become Fish's bracket tags.
+api.get('/projects/:id/fish-script', wrap(async (req, res) => {
+  const pid = id(req);
+  const cid = req.query.character_id ? Number(req.query.character_id) : null;
+  const p = await one('SELECT title, research FROM projects WHERE id=$1', [pid]);
+  const rows = await many(`SELECT k.seq, k.text, k.direction, c.id AS cid, c.name, c.voice_brief
+                           FROM clips k JOIN characters c ON c.id=k.character_id JOIN voices v ON v.id=c.voice_id
+                           WHERE k.project_id=$1 AND k.track='voice' AND v.provider='fish_app' AND ($2::bigint IS NULL OR c.id=$2)
+                           ORDER BY c.name, k.seq`, [pid, cid]);
+  const byChar = new Map();
+  for (const r of rows) { if (!byChar.has(r.cid)) byChar.set(r.cid, { name: r.name, brief: r.voice_brief, lines: [] }); byChar.get(r.cid).lines.push(r); }
+  let out = `${p.title} — lines to generate in the Fish Audio app\n${'='.repeat(60)}\n\nHow to use:\n` +
+    `1. In Fish Audio, pick or create a voice that fits the description below (Create Voice can design one from it).\n` +
+    `2. Paste the lines into Text to Speech exactly as they are, blank lines included. The [bracketed] tags tell Fish how to deliver each line.\n` +
+    `   If the text is too long for one generation, generate it in several pieces, in order.\n` +
+    `3. Download the audio and upload it for this character on the production page (Cast the voices). One file or several, in order: Playwright cuts it into lines at the pauses.\n` +
+    `   Era and accent for the whole cast: ${p.research?.era_accent || '(see research)'}\n\n`;
+  for (const ch of byChar.values()) {
+    out += `${'-'.repeat(60)}\n${ch.name.toUpperCase()}  (${ch.lines.length} lines)\nVoice: ${ch.brief}\n${'-'.repeat(60)}\n\n`;
+    out += ch.lines.map((l) => `${l.direction ? `[${l.direction}] ` : ''}${l.text}`).join('\n\n') + '\n\n';
+  }
+  const name = `${(p.title || 'script').replace(/[^\w\- ]+/g, '')}${byChar.size === 1 ? ` - ${[...byChar.values()][0].name}` : ''} - Fish Audio script.txt`;
+  res.set('Content-Disposition', `attachment; filename="${name}"`).type('text/plain; charset=utf-8').send(out);
+}));
+
+// Fill a character's waiting lines from uploaded audio (one file per line, or a few
+// longer files that are cut at the pauses).
+const naturalSort = (a, b) => a.originalname.localeCompare(b.originalname, undefined, { numeric: true });
+async function fillLines(pid, clips, files) {
+  const os = await import('node:os'); const fs = await import('node:fs'); const path = await import('node:path');
+  const { splitIntoLines, ingest } = await import('../audio.js');
+  const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'upl-'));
+  try {
+    const paths = [];
+    for (const [i, f] of files.sort(naturalSort).entries()) {
+      const p = path.join(tmp, `in-${i}${path.extname(f.originalname) || '.mp3'}`);
+      await fs.promises.writeFile(p, f.buffer); paths.push(p);
+    }
+    const pieces = paths.length === clips.length ? paths : await splitIntoLines(paths, clips.length, tmp);
+    for (const [i, c] of clips.entries()) {
+      const r = await ingest(await fs.promises.readFile(pieces[i]), path.extname(pieces[i]).slice(1), `projects/${pid}/voice`, { speech: true });
+      const takes = c.audio_path ? [...(c.takes || []), { audio_path: c.audio_path, duration_ms: c.duration_ms, at: new Date() }].slice(-5) : (c.takes || []);
+      await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now() WHERE id=$1`, [c.id, r.path, r.durationMs, JSON.stringify(takes)]);
+    }
+  } finally { fs.promises.rm(tmp, { recursive: true, force: true }).catch(() => {}); }
+  await layout(pid);
+  // Once nothing is waiting any more, the recording step finishes and the production carries on.
+  const left = await one(`SELECT count(*)::int AS n FROM clips WHERE project_id=$1 AND track='voice' AND status IN ('awaiting_upload','pending','generating')`, [pid]);
+  if (!left.n) {
+    const st = await one(`SELECT status FROM steps WHERE project_id=$1 AND key='perform'`, [pid]);
+    if (st && ['review', 'running'].includes(st.status)) {
+      await q(`UPDATE steps SET status='done', progress=1, message='All lines recorded (uploaded from the Fish Audio app)' WHERE project_id=$1 AND key='perform'`, [pid]);
+      await log(pid, 'All lines are in; carrying on with the production.');
+      await advance(pid);
+    }
+  }
+  return left.n;
+}
+
+api.post('/projects/:id/characters/:cid/upload-lines', upload.array('files', 60), wrap(async (req, res) => {
+  const pid = id(req); const cid = id(req, 'cid');
+  if (!req.files?.length) throw bad('Choose the audio file(s) to upload.');
+  const which = req.body?.which === 'all' ? 'all' : 'waiting';
+  const clips = await many(`SELECT * FROM clips WHERE project_id=$1 AND character_id=$2 AND track='voice' AND text <> ''
+                            ${which === 'waiting' ? "AND status IN ('awaiting_upload','failed')" : ''} ORDER BY seq`, [pid, cid]);
+  if (!clips.length) throw bad('This character has no lines waiting for audio. To replace them all, choose "replace all lines".');
+  const left = await fillLines(pid, clips, req.files);
+  await log(pid, `Uploaded audio for ${clips.length} line(s).`);
+  res.json({ filled: clips.length, remaining: left });
+}));
+
+api.post('/clips/:id/upload', upload.single('file'), wrap(async (req, res) => {
+  const c = await one('SELECT * FROM clips WHERE id=$1', [id(req)]);
+  if (!c || !req.file) throw bad('Choose an audio file.');
+  const left = await fillLines(c.project_id, [c], [req.file]);
+  res.json({ ok: true, remaining: left });
+}));

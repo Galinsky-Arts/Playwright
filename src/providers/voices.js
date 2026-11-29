@@ -9,10 +9,13 @@ export const VOICE_PROVIDERS = {
   fish: { label: 'Fish Audio', design: true, clone: true, stock: true, needs: 'FISH_AUDIO_API_KEY' },
   elevenlabs: { label: 'ElevenLabs', design: true, clone: false, stock: true, needs: 'ELEVENLABS_API_KEY' },
   fal_elevenlabs: { label: 'ElevenLabs via fal.ai', design: true, clone: false, stock: true, needs: 'FAL_KEY' },
+  // You generate the lines yourself in the Fish Audio app (on your plan credits) and upload the audio.
+  fish_app: { label: 'Fish Audio app (your plan credits; you generate and upload)', design: true, clone: false, stock: false, manual: true, needs: '' },
 };
+export const isManual = (provider) => !!VOICE_PROVIDERS[provider]?.manual;
 
 export function available(provider) {
-  if (config.fakeProviders) return true;
+  if (config.fakeProviders || provider === 'fish_app') return true;
   return { minimax: !!config.minimaxKey, fish: !!config.fishKey, elevenlabs: !!config.elevenKey, fal_elevenlabs: !!config.falKey }[provider] || false;
 }
 
@@ -36,6 +39,8 @@ const PREVIEW = 'I have waited long enough for this moment, and now, at last, yo
 // ---------- design ----------
 // Returns { providerVoiceId, sample: Buffer, sampleExt }
 export async function design(provider, { name, description, previewText = PREVIEW }) {
+  // The voice is chosen or designed by you inside the Fish app; we keep its description.
+  if (provider === 'fish_app') return { providerVoiceId: '', sample: null, sampleExt: 'mp3' };
   if (provider === 'minimax') {
     const j = mmCheck(await fetchJson(`${config.minimaxBase}/v1/voice_design`, {
       method: 'POST', headers: mmHeaders(),
@@ -139,6 +144,7 @@ export async function listStock(provider, query = '') {
 // voice: { provider, provider_voice_id, settings }
 // line: { text, direction, emotion, params: { speed, pitch, volume } }
 export async function speak(voice, line) {
+  if (voice.provider === 'fish_app') throw Object.assign(new Error('This voice is generated in the Fish Audio app: download the script, generate it there, then upload the audio.'), { permanent: true });
   const s = { ...(voice.settings || {}), ...(line.params || {}) };
   const text = line.text;
   if (voice.provider === 'minimax') {

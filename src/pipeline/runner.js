@@ -80,10 +80,17 @@ export async function settleFanout(projectId, key) {
   const s = await one('SELECT status FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
   if (!s || s.status !== 'running') return;
   const c = await one(`SELECT count(*) FILTER (WHERE status IN ('pending','generating'))::int AS open,
+                              count(*) FILTER (WHERE status='awaiting_upload')::int AS awaiting,
                               count(*) FILTER (WHERE status='failed')::int AS failed, count(*)::int AS total
                        FROM clips WHERE project_id=$1 AND track = ANY($2)`, [projectId, def.tracks]);
   await setStep(projectId, key, { progress: c.total ? (c.total - c.open) / c.total : 1, message: `${c.total - c.open} of ${c.total} generated${c.failed ? `, ${c.failed} failed` : ''}` });
   if (c.open > 0) return;
+  if (c.awaiting > 0) {
+    // Everything we can generate is done; the rest comes from the Fish Audio app.
+    await setStep(projectId, key, { status: 'review', message: `${c.awaiting} lines are waiting for you: download each character's script, generate it in the Fish Audio app, then upload the audio in the cast list. The step finishes by itself once all are uploaded.` });
+    await q(`UPDATE projects SET status='waiting', updated_at=now() WHERE id=$1`, [projectId]);
+    return log(projectId, `${c.awaiting} lines are waiting for audio from the Fish Audio app.`);
+  }
   // Claim completion once: several clip jobs can finish at the same moment.
   const claimed = await one(`UPDATE steps SET message='finishing' WHERE project_id=$1 AND key=$2 AND status='running' AND message <> 'finishing' RETURNING key`, [projectId, key]);
   if (!claimed) return;
@@ -103,7 +110,12 @@ register('step', async ({ projectId, key }) => {
   const progress = (frac, message) => setStep(projectId, key, { progress: frac, message });
   const result = await def.run({ project, progress, log: (m, l) => log(projectId, m, l) });
   if (result && 'fanout' in result) {
-    if (!result.fanout) return completeStep(projectId, key, result.message || 'Nothing to generate');
+    if (!result.fanout) {
+      // Nothing to generate here, but lines may still be waiting for your uploads.
+      const w = def.tracks ? await one(`SELECT count(*)::int AS n FROM clips WHERE project_id=$1 AND track = ANY($2) AND status='awaiting_upload'`, [projectId, def.tracks]) : { n: 0 };
+      if (w.n) return settleFanout(projectId, key);
+      return completeStep(projectId, key, result.message || 'Nothing to generate');
+    }
     await setStep(projectId, key, { message: `Generating ${result.fanout} clips…` });
     return settleFanout(projectId, key); // in case every clip was already done
   }

@@ -28,6 +28,7 @@ async function fakeAudio(seconds, freq) {
 }
 
 export async function designVoice(provider, args) {
+  if (provider === 'fish_app') return voices.design(provider, args);
   if (fake()) { const a = await fakeAudio(2, 300); return { providerVoiceId: `fake-${Date.now()}`, sample: a.buffer, sampleExt: 'mp3' }; }
   return voices.design(provider, args);
 }

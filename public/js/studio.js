@@ -219,6 +219,7 @@ export async function renderStudio(root, projectId) {
         <button class="primary" id="regen">${isVoice ? 'Re-record' : 'Regenerate'}</button>
         <button id="save">Save</button>
         <button id="hear" ${c.audio_path ? '' : 'disabled'}>▶ Hear</button>
+        <label class="btn" style="margin:0">Upload audio<input type="file" id="upl" accept="audio/*" style="display:none"></label>
       </div>
       <div class="row" style="margin-top:8px">
         <button class="sm" id="lock">${c.locked ? 'Unpin position' : 'Pin position'}</button>
@@ -240,6 +241,10 @@ export async function renderStudio(root, projectId) {
     };
     v('#save').onclick = (e) => act(e.target, async () => { await api(`/clips/${c.id}`, { method: 'PATCH', body: { ...body(), relayout: true } }); await reloadClips(); select(c.id); }, 'Saved (the audio is unchanged until you re-record)');
     v('#regen').onclick = (e) => act(e.target, async () => { await api(`/clips/${c.id}`, { method: 'PATCH', body: { ...body(), regenerate: true } }); await reloadClips(); select(c.id); }, 'Re-recording… it will appear on the timeline in a moment');
+    v('#upl').onchange = (e) => act(null, async () => {
+      const fd = new FormData(); fd.append('file', e.target.files[0]);
+      await api(`/clips/${c.id}/upload`, { body: fd }); await reloadClips(); select(c.id);
+    }, 'Uploaded; this take replaces the clip (the old one is kept under earlier takes)');
     v('#hear').onclick = async () => { const b = await loadBuf(c); if (!b) return; if (ctx.state === 'suspended') await ctx.resume(); const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start(); };
     v('#lock').onclick = (e) => act(e.target, async () => { await api(`/clips/${c.id}`, { method: 'PATCH', body: { locked: !c.locked, relayout: true } }); await reloadClips(); select(c.id); });
     v('#del').onclick = (e) => confirm('Delete this clip?') && act(e.target, async () => { await api(`/clips/${c.id}`, { method: 'DELETE' }); selected = null; await reloadClips(); $('#insp').innerHTML = ''; });

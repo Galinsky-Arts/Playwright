@@ -258,7 +258,11 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     const newBrief = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || '';
     const briefChanged = newBrief && newBrief !== ch.voice_brief && !ch.performance?.locked;
     if (briefChanged) await q('UPDATE characters SET voice_brief=$2, description=COALESCE(NULLIF($3, \'\'), description), updated_at=now() WHERE id=$1', [ch.id, newBrief, prof.description || '']);
-    if (ch.voice_id && s.reuseBankVoices !== false && !briefChanged) { reused++; continue; }
+    // ...and only if it comes from the voice provider this production uses.
+    const bankVoice = ch.voice_id ? await one('SELECT provider FROM voices WHERE id=$1', [ch.voice_id]) : null;
+    const sameProvider = bankVoice?.provider === s.voiceProvider || ch.performance?.locked;
+    if (ch.voice_id && s.reuseBankVoices !== false && !briefChanged && sameProvider) { reused++; continue; }
+    if (ch.voice_id && !sameProvider) await log(`${name}: the saved voice is from ${bankVoice?.provider}; this production uses ${s.voiceProvider}, so casting a new one.`);
     if (ch.voice_id && briefChanged) await log(`${name}: research describes this voice differently now, so designing a new one.`);
     const brief = P.voiceDesignBrief({ name, work, prof: { ...prof, voice_brief: newBrief || ch.voice_brief }, intensity: s.intensity, isNarrator, research, kind: project.kind });
     try {

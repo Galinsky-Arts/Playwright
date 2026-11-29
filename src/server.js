@@ -92,6 +92,7 @@ if (process.env.BOOT_RERUN) {
       const { log } = await import('./db.js');
       const { rerunFrom } = await import('./pipeline/runner.js');
       await log(b.projectId, tag);
+      if (b.settings) await (await import('./db.js')).q('UPDATE projects SET settings = settings || $2 WHERE id=$1', [b.projectId, b.settings]);
       await rerunFrom(b.projectId, b.step);
     }
   } catch (e) { console.error('BOOT_RERUN failed:', e.message); }

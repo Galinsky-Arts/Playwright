@@ -54,3 +54,33 @@ export async function peaks(rel, perSecond = 40) {
   }
   return res;
 }
+
+// Join uploaded recordings (in order) and cut them into `n` lines at the n-1
+// longest pauses. Used for lines generated outside the app (e.g. in the Fish
+// Audio app), where one take may hold many lines. Returns local WAV paths.
+export async function splitIntoLines(files, n, tmpDir) {
+  const joined = path.join(tmpDir, 'joined.wav');
+  const chains = files.map((_, i) => `[${i}:a]aformat=sample_rates=44100:channel_layouts=mono,apad=pad_dur=1.2[a${i}]`);
+  await run('ffmpeg', ['-y', '-v', 'error', ...files.flatMap((f) => ['-i', f]), '-filter_complex',
+    `${chains.join(';')};${files.map((_, i) => `[a${i}]`).join('')}concat=n=${files.length}:v=0:a=1[out]`, '-map', '[out]', joined]);
+  const total = (await probeMs(joined)) / 1000;
+  if (n === 1) return [joined];
+  const log = await new Promise((resolve, reject) => {
+    const p = spawn('ffmpeg', ['-hide_banner', '-i', joined, '-af', 'silencedetect=noise=-38dB:d=0.3', '-f', 'null', '-']);
+    let err = ''; p.stderr.on('data', (d) => { err += d; }); p.on('error', reject);
+    p.on('close', () => resolve(err));
+  });
+  const starts = [...log.matchAll(/silence_start: ([\d.]+)/g)].map((m) => Number(m[1]));
+  const ends = [...log.matchAll(/silence_end: ([\d.]+)/g)].map((m) => Number(m[1]));
+  const gaps = starts.map((s, i) => ({ s, e: ends[i] ?? total })).filter((g) => g.s > 0.05 && g.e < total - 0.05);
+  if (gaps.length < n - 1) throw Object.assign(new Error(`The audio has ${gaps.length + 1} separate passages but there are ${n} lines to fill. Upload one file per line, or leave a clear pause between lines.`), { status: 400 });
+  const cuts = gaps.sort((a, b) => (b.e - b.s) - (a.e - a.s)).slice(0, n - 1).map((g) => (g.s + g.e) / 2).sort((a, b) => a - b);
+  const bounds = [0, ...cuts, total];
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const f = path.join(tmpDir, `line-${i}.wav`);
+    await run('ffmpeg', ['-y', '-v', 'error', '-i', joined, '-af', `atrim=start=${bounds[i].toFixed(3)}:end=${bounds[i + 1].toFixed(3)}`, f]);
+    out.push(f);
+  }
+  return out;
+}

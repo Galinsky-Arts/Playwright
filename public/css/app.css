@@ -114,3 +114,5 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
   .kind-pick { grid-template-columns: 1fr; }
 }
 .script-line.sel { background: #3a2b16; }
+.clip.awaiting_upload { background-image: repeating-linear-gradient(-45deg, #8fb7ff33 0 6px, transparent 6px 12px) !important; }
+.pill.awaiting_upload { color: #8fb7ff; border-color: #2f4a77; }

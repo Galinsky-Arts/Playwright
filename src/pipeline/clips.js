@@ -9,8 +9,12 @@ import { layout } from './layout.js';
 const INTENSITY_SPEED = { restrained: 0.97, natural: 1, dramatic: 0.97, 'over the top': 0.94 };
 
 export async function enqueueClips(projectId, stepKey, tracks) {
+  // Lines whose voice lives in the Fish Audio app are recorded by you there and uploaded.
+  await q(`UPDATE clips k SET status='awaiting_upload', error=NULL FROM characters c JOIN voices v ON v.id=c.voice_id
+           WHERE k.project_id=$1 AND k.track = ANY($2) AND k.character_id=c.id AND v.provider='fish_app'
+             AND (k.status <> 'ready' OR k.audio_path IS NULL) AND k.text <> ''`, [projectId, tracks]);
   const rows = await many(`UPDATE clips SET status='pending', error=NULL
-                           WHERE project_id=$1 AND track = ANY($2) AND (status <> 'ready' OR audio_path IS NULL) AND text <> ''
+                           WHERE project_id=$1 AND track = ANY($2) AND (status <> 'ready' OR audio_path IS NULL) AND status <> 'awaiting_upload' AND text <> ''
                            RETURNING id`, [projectId, tracks]);
   for (const r of rows) await enqueue('clip', { clipId: r.id, stepKey, maxAttempts: 4 }, { projectId });
   // A clip with no words or prompt is a script problem: flag it rather than hiding it.
