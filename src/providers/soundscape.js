@@ -65,14 +65,33 @@ export async function sfx(provider, { prompt, seconds }) {
 // (no "non-commercial" or "no-derivatives" licences), chosen per cue by the
 // language model and trimmed to length. Each use keeps its credit line.
 const COMMONS = 'https://commons.wikimedia.org/w/api.php';
-const UA = { 'User-Agent': 'PlaywrightStudio/0.1 (audio drama tool)' };
+const UA = { 'User-Agent': 'PlaywrightStudio/0.2 (https://github.com/Galinsky-Arts/Playwright; audio drama production) node-fetch' };
+
+// Wikimedia rate-limits automated clients: send one request at a time, at least
+// 1.2 s apart, and wait and retry when told "too many requests".
+let commonsChain = Promise.resolve(); let commonsLast = 0;
+function commonsGate(fn) {
+  const run = commonsChain.then(async () => {
+    for (let i = 0; ; i++) {
+      const wait = commonsLast + 1200 - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      commonsLast = Date.now();
+      try { return await fn(); } catch (e) {
+        if (!/\b429\b/.test(e.message) || i >= 6) throw e;
+        await new Promise((r) => setTimeout(r, Math.min(60000, 5000 * 2 ** i)));
+      }
+    }
+  });
+  commonsChain = run.catch(() => {});
+  return run;
+}
 const OK_LICENSE = /(public domain|^pd|cc0|cc[- ]by(-sa)?[- ]?\d|cc[- ]by(-sa)?$|attribution)/i;
 const BAD_LICENSE = /(nc|nd|non-?commercial|no-?deriv)/i;
 
 async function commonsSearch(query) {
   const u = `${COMMONS}?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=25&gsrsearch=${encodeURIComponent(`${query} filetype:audio`)}` +
     '&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiextmetadatafilter=LicenseShortName|ImageDescription|Artist|ObjectName';
-  const j = await fetchJson(u, { headers: UA }, 'Wikimedia Commons search');
+  const j = await commonsGate(() => fetchJson(u, { headers: UA }, 'Wikimedia Commons search'));
   return Object.values(j.query?.pages || {}).map((p) => {
     const ii = p.imageinfo?.[0] || {}; const m = ii.extmetadata || {};
     const strip = (x) => String(x?.value || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
@@ -110,7 +129,7 @@ async function commonsPick(kind, prompt, seconds) {
 // Download, then trim to the needed length with a fade, so the timeline gets the length it asked for.
 async function commonsFetch(kind, prompt, seconds) {
   const c = await commonsPick(kind, prompt, seconds);
-  const raw = await fetchBuffer(c.url, { headers: UA }, 'Wikimedia Commons download');
+  const raw = await commonsGate(() => fetchBuffer(c.url, { headers: UA }, 'Wikimedia Commons download'));
   const os = await import('node:os'); const fs = await import('node:fs'); const path = await import('node:path');
   const { run } = await import('../audio.js');
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'commons-'));
