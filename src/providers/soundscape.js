@@ -184,6 +184,7 @@ async function stableAudio(prompt, seconds, kind) {
       return { buffer: buf, ext: 'mp3' };
     } catch (e) {
       lastErr = e;
+      if (/content_moderation|flagged/i.test(e.message)) throw Object.assign(e, { moderated: true }); // another key won't change the verdict
       if (!/\b(402|401|403)\b|credit|balance/i.test(e.message)) throw e; // only switch keys when this one is out of credit
     }
   }

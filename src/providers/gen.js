@@ -64,12 +64,36 @@ export async function speak(voice, line) {
   await record({ provider: providerName(voice.provider), operation: 'speech', ...price, detail: { model: r.model || voices.speechModel(voice.provider), voice: voice.name } });
   return r;
 }
+// Sound generators refuse prompts that read as violent ("the slaughter of the
+// citizens"). When that happens the prompt is rewritten in purely acoustic terms
+// (what is heard, not what is happening) and tried again, up to twice.
+const SAFE_SCHEMA = { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'] };
+async function withSafePrompt(args, kind, call) {
+  let a = args;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await call(a);
+      if (a !== args) r.rewrittenPrompt = a.prompt;
+      return r;
+    } catch (e) {
+      if (!e.moderated || attempt >= 2) throw e;
+      const { prompt } = await structured({
+        system: 'You rewrite prompts for an AI sound generator that refused them under its content policy. Describe only the sound itself in neutral acoustic terms: sources, textures, rhythm, distance, room. No violence, injury, death, weapons used on people, or named victims. Keep it about the same length and keep everything audible that is safe to keep.',
+        prompt: `The ${kind === 'music' ? 'music' : 'sound effect'} prompt that was refused${attempt ? ' (already rewritten once, and refused again: be blander)' : ''}:\n<prompt>${a.prompt}</prompt>`,
+        schema: SAFE_SCHEMA, operation: 'sound_prompt_rewrite',
+      });
+      console.log(`sound prompt refused by the content filter; retrying as: ${prompt.slice(0, 160)}`);
+      a = { ...a, prompt };
+    }
+  }
+}
+
 export async function music(provider, args) {
   if (scape.MUSIC_PROVIDERS[provider]?.awaiting) return scape.music(provider, args);
   if (fake()) return fakeAudio(Math.min(args.seconds || 20, 60), 110);
   const usd = soundPrice(provider, args.seconds, 'music');
   await guard(usd);
-  const r = await scape.music(provider, args);
+  const r = await withSafePrompt(args, 'music', (a) => scape.music(provider, a));
   await record({ provider: providerName(provider), operation: 'music', units: args.seconds || 0, unit: 'seconds', usd, estimated: provider !== 'commons', detail: r.credit ? { credit: r.credit } : {} });
   return r;
 }
@@ -77,7 +101,7 @@ export async function sfx(provider, args) {
   if (fake()) return fakeAudio(Math.min(args.seconds || 3, 10), 800);
   const usd = soundPrice(provider, args.seconds, 'sfx');
   await guard(usd);
-  const r = await scape.sfx(provider, args);
+  const r = await withSafePrompt(args, 'sfx', (a) => scape.sfx(provider, a));
   await record({ provider: providerName(provider), operation: 'sfx', units: args.seconds || 0, unit: 'seconds', usd, estimated: provider !== 'commons', detail: r.credit ? { credit: r.credit } : {} });
   return r;
 }

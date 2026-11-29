@@ -1,5 +1,5 @@
 // Generating the audio for one clip: a spoken line, a sound effect or a music cue.
-import { q, one, many } from '../db.js';
+import { q, one, many, log } from '../db.js';
 import { enqueue, register } from '../jobs.js';
 import * as gen from '../providers/gen.js';
 import { ingest } from '../audio.js';
@@ -52,11 +52,13 @@ async function produce(clip, project) {
   if (clip.track === 'sfx') {
     const seconds = clip.kind === 'ambience' ? Math.max(p.seconds || 15, 10) : p.seconds || 4;
     const out = await gen.sfx(s.sfxProvider || 'fal_elevenlabs_sfx', { prompt: clip.text, seconds });
+    if (out.rewrittenPrompt) await log(project.id, `The sound generator's content filter refused "${clip.text.slice(0, 80)}"; made it from a reworded prompt: "${out.rewrittenPrompt.slice(0, 120)}"`, 'warn');
     return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/sfx`)), credit: out.credit };
   }
   if (clip.track === 'music') {
     const seconds = p.target_ms ? Math.ceil(p.target_ms / 1000) : p.seconds || (p.role === 'theme' ? 25 : p.role === 'sting' ? 4 : p.role === 'bed' ? 60 : 10);
     const out = await gen.music(s.musicProvider || 'fal_elevenlabs_music', { prompt: clip.text, seconds });
+    if (out.rewrittenPrompt) await log(project.id, `The sound generator's content filter refused "${clip.text.slice(0, 80)}"; made it from a reworded prompt: "${out.rewrittenPrompt.slice(0, 120)}"`, 'warn');
     return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/music`)), credit: out.credit };
   }
   throw new Error(`unknown track ${clip.track}`);
