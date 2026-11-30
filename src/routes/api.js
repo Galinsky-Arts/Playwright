@@ -448,9 +448,10 @@ api.get('/projects/:id/credits', wrap(async (req, res) => {
 // Methods are added once and then locked: there is no editing. The process is
 // built from each method once, when it is saved, and fixed from then on.
 api.get('/methods', wrap(async (req, res) => {
-  res.json(await many(`SELECT id, playwright, title, sources, status, error, created_at, process->>'summary' AS summary, process->>'best_for' AS best_for,
+  const { bySurname } = await import('../methods.js');
+  res.json((await many(`SELECT id, playwright, title, sources, status, error, created_at, process->>'summary' AS summary, process->>'best_for' AS best_for,
                               jsonb_array_length(COALESCE(process->'stages','[]'::jsonb)) AS stages
-                       FROM methods ORDER BY lower(playwright), id`));
+                       FROM methods`)).sort(bySurname));
 }));
 api.get('/methods/:id', wrap(async (req, res) => {
   const m = await one('SELECT * FROM methods WHERE id=$1', [id(req)]);

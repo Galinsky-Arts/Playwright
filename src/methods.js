@@ -9,6 +9,18 @@ import { q, one, many, log } from './db.js';
 import { register, enqueue } from './jobs.js';
 import * as gen from './providers/gen.js';
 
+// Methods are listed by the playwright's surname: the last word of the name,
+// ignoring suffixes such as "Jr." or "III" ("Lope de Vega" files under Vega,
+// "Sophocles" under Sophocles). Ties go by full name, then by order saved.
+const SUFFIX = /^(jr|sr|ii|iii|iv|v|esq|phd|md)\.?$/i;
+export function surnameKey(name) {
+  const words = String(name || '').replace(/[,()]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  while (words.length > 1 && SUFFIX.test(words[words.length - 1])) words.pop();
+  return (words[words.length - 1] || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+export const bySurname = (a, b) => surnameKey(a.playwright).localeCompare(surnameKey(b.playwright))
+  || String(a.playwright).localeCompare(String(b.playwright)) || Number(a.id) - Number(b.id);
+
 export const hashBody = (s) => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
 
 // ------------------------------------------------------------------ systematize
@@ -50,7 +62,7 @@ export async function systematize(methodId) {
   const process = await gen.structured({
     system: 'You turn a playwright\'s own account of their working method into an explicit, step-by-step process that a writer can follow mechanically and reproduce. Stay faithful: use only what the method says (and its stated sources); never fill gaps with generic writing advice. Where the method is silent, say so in "gaps".',
     prompt: `Playwright: ${m.playwright}\nTitle: ${m.title}\nSources: ${m.sources || '(not given)'}\n\nThe method, as written in the archive:\n"""\n${m.body}\n"""\n\nSystematise it.`,
-    schema: PROCESS_SCHEMA, operation: 'method_systematize', effort: 'high',
+    schema: PROCESS_SCHEMA, operation: 'method_systematize',
     fake: () => ({ summary: `Test method of ${m.playwright}`, core_principles: ['Conflict first'], stages: [{ name: 'Premise', purpose: 'Find the question', instructions: 'State the dramatic question', output: 'One sentence' }], structure_rules: ['Three acts'], scene_rules: ['Every scene turns'], dialogue_rules: ['Short lines'], revision_checklist: ['Does every scene turn?'], avoid: ['Exposition'], best_for: 'Anything', gaps: [] }),
   });
   await q(`UPDATE methods SET process=$2, status='ready', body_hash=$3, updated_at=now() WHERE id=$1`, [methodId, process, hashBody(m.body)]);
@@ -79,7 +91,8 @@ export const queueSystematize = (methodId) => enqueue('systematize', { methodId,
 
 // ------------------------------------------------------------------ suggest
 export async function suggest({ prompt, kind }) {
-  const methods = await many(`SELECT id, playwright, title, process->>'summary' AS summary, process->>'best_for' AS best_for FROM methods WHERE status='ready' ORDER BY playwright`);
+  const methods = await many(`SELECT id, playwright, title, process->>'summary' AS summary, process->>'best_for' AS best_for FROM methods WHERE status='ready'`);
+  methods.sort(bySurname);
   if (!methods.length) return { recommendations: [], note: 'The Method Archive has no systematised methods yet. Add methods there, or write with the house method.' };
   const r = await gen.structured({
     system: 'You match a writing request to playwrights by the kinds of plays they actually wrote: genre, tone, subject, form and structure (a comedy whodunit suits writers of comic mysteries; political satire suits satirists). Use what you know of each playwright\'s real body of work, plus their method notes. Recommend only playwrights from the list. In "why", name one or two of their real plays that most resemble the request and say in one short sentence what the request shares with them. Never invent a play.',

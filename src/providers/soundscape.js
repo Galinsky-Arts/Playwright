@@ -113,7 +113,7 @@ async function commonsPick(kind, prompt, seconds) {
       ? `Wikimedia Commons holds many public-domain and freely licensed performances of classical and traditional music, but few modern library cues. Write 5 search queries (1-4 words each) for a REAL piece or tradition that suits this music cue: name specific period-appropriate composers and works (e.g. "Handel Water Music", "Boyce symphony", "Billings Chester", "fife drum march", "Yankee Doodle fife"), from the most fitting to the most general.\nCue: "${prompt}"`
       : `Wikimedia Commons sound files are titled simply (e.g. "Door creak.ogg", "Wind.ogg", "Footsteps in snow.ogg", "Horse neigh.ogg"). Write 5 search queries of 1-3 plain words for the main sound in this effect cue, from the most specific to the most general.\nCue: "${prompt}"`,
     schema: { type: 'object', properties: { queries: { type: 'array', items: { type: 'string' } } }, required: ['queries'] },
-    maxTokens: 2000, effort: 'low', operation: 'library_search',
+    maxTokens: 2000, operation: 'library_search',
   });
   const seen = new Map();
   let lastErr = null;
@@ -125,7 +125,7 @@ async function commonsPick(kind, prompt, seconds) {
     system: 'You choose recordings for a period radio drama. A reasonable approximation is fine: it only has to suit the moment and not jar. Reject only what is plainly anachronistic (e.g. modern instruments, engines), spoken-word, or unrelated.',
     prompt: `Cue (${kind}, about ${Math.round(seconds)} s): "${prompt}"\n\nCandidates:\n${cands.map((c, i) => `[${i}] ${c.title} | ${c.description} | ${c.duration ? `${Math.round(c.duration)} s` : '?'}`).join('\n')}\n\nGive the index of the best usable recording, or -1 only if every candidate would clearly be wrong.`,
     schema: { type: 'object', properties: { index: { type: 'integer' }, reason: { type: 'string' } }, required: ['index', 'reason'] },
-    maxTokens: 2000, effort: 'low', operation: 'library_search',
+    maxTokens: 2000, operation: 'library_search',
   });
   if (index < 0 || !cands[index]) throw Object.assign(new Error(`Nothing on Wikimedia Commons fits "${prompt.slice(0, 80)}" (${reason})`), { skippable: true, permanent: true });
   return cands[index];

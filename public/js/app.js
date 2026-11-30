@@ -28,6 +28,17 @@ window.addEventListener('hashchange', route);
 route();
 
 // ------------------------------------------------------------------ login
+// Playwrights are listed by surname ("Ibsen, Henrik"); suffixes like "Jr." stay with the first names.
+const NAME_SUFFIX = /^(jr|sr|ii|iii|iv|v|esq|phd|md)\.?$/i;
+function surnameFirst(name) {
+  const w = String(name || '').trim().split(/\s+/).filter(Boolean);
+  const suf = [];
+  while (w.length > 1 && NAME_SUFFIX.test(w[w.length - 1])) suf.unshift(w.pop());
+  if (w.length < 2) return [...w, ...suf].join(' ');
+  return `${w[w.length - 1]}, ${[...w.slice(0, -1), ...suf].join(' ')}`;
+}
+const surnameLetter = (name) => (surnameFirst(name).normalize('NFD').replace(/[̀-ͯ]/g, '')[0] || '#').toUpperCase();
+
 function renderLogin() {
   app.innerHTML = `<div class="card" style="max-width:380px;margin:60px auto">
     <h2>Sign in</h2><form id="lf"><label>Password</label><input type="password" name="password" autofocus>
@@ -70,7 +81,7 @@ async function renderHome() {
     const whyOf = (mid) => suggestions?.recommendations.find((r) => r.method_id === mid)?.why;
     row.innerHTML = `<label class="inline">Method</label>
       ${chosen.length ? chosen.map((mid) => { const x = ready.find((r) => Number(r.id) === mid); const why = whyOf(mid); return x ? `<span class="chip" title="${esc(why || x.summary || '')}">${auto.has(mid) ? '★ ' : ''}${esc(x.playwright)}<button data-unpick="${mid}" aria-label="Remove">×</button></span>` : ''; }).join('') : '<span class="chip muted">House method</span>'}
-      ${ready.some((x) => !chosen.includes(Number(x.id))) ? `<select id="mpick"><option value="">${chosen.length ? '+ Compare with…' : '+ Choose a playwright…'}</option>${ready.filter((x) => !chosen.includes(Number(x.id))).map((x) => `<option value="${x.id}">${esc(x.playwright)}${x.title ? ` — ${esc(x.title)}` : ''}</option>`).join('')}</select>` : ''}
+      ${ready.some((x) => !chosen.includes(Number(x.id))) ? `<select id="mpick"><option value="">${chosen.length ? '+ Compare with…' : '+ Choose a playwright…'}</option>${ready.filter((x) => !chosen.includes(Number(x.id))).map((x) => `<option value="${x.id}">${esc(surnameFirst(x.playwright))}${x.title ? ` — ${esc(x.title)}` : ''}</option>`).join('')}</select>` : ''}
       <span class="tiny muted">${suggesting ? 'Finding playwrights whose plays are like this…'
         : !ready.length ? 'The <a href="#/methods">Method Archive</a> is empty, so the house method is used.'
         : suggestions && !suggestions.recommendations.length ? esc(suggestions.note || 'No close match in the archive; the house method will be used.')
@@ -514,12 +525,12 @@ const list = (title, items) => (items?.length ? `<h4 style="margin:12px 0 4px">$
 async function renderMethods(openId) {
   const methods = await api('/methods');
   const byLetter = new Map();
-  for (const x of methods) { const L = x.playwright.trim()[0]?.toUpperCase() || '#'; if (!byLetter.has(L)) byLetter.set(L, []); byLetter.get(L).push(x); }
+  for (const x of methods) { const L = surnameLetter(x.playwright); if (!byLetter.has(L)) byLetter.set(L, []); byLetter.get(L).push(x); }
   app.innerHTML = `
     <div class="card"><h1>Method Archive</h1>
       <p class="muted small">The methods of the great playwrights, in their own terms. Each method is saved once and then locked. On saving, Playwright builds a fixed writing process from it, which is used whenever you write a production with that method.</p>
       <h3>Index</h3>
-      ${methods.length ? [...byLetter.entries()].map(([L, xs]) => `<div class="small" style="margin:4px 0"><b>${esc(L)}</b> &nbsp; ${xs.map((x) => `<a href="#/methods/${x.id}">${esc(x.playwright)}${x.title ? ` — ${esc(x.title)}` : ''}</a> <span class="pill ${x.status === 'ready' ? 'done' : x.status === 'failed' ? 'failed' : 'running'}">${esc(STATUS_TEXT[x.status] || x.status)}</span>`).join(' &nbsp; ')}</div>`).join('') : '<p class="muted">No methods yet.</p>'}
+      ${methods.length ? [...byLetter.entries()].map(([L, xs]) => `<div class="small" style="margin:4px 0"><b>${esc(L)}</b> &nbsp; ${xs.map((x) => `<a href="#/methods/${x.id}">${esc(surnameFirst(x.playwright))}${x.title ? ` — ${esc(x.title)}` : ''}</a> <span class="pill ${x.status === 'ready' ? 'done' : x.status === 'failed' ? 'failed' : 'running'}">${esc(STATUS_TEXT[x.status] || x.status)}</span>`).join(' &nbsp; ')}</div>`).join('') : '<p class="muted">No methods yet.</p>'}
     </div>
     <div id="method"></div>
     <div class="card"><h2>Add a method</h2>

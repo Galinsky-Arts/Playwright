@@ -57,7 +57,7 @@ export async function structured({ system, prompt, schema, model = config.llmMod
 }
 
 // Free-form research with Anthropic's server-side web search. Returns prose plus sources.
-export async function research({ system, prompt, model = config.researchModel, maxUses = 8, effort = 'high' }) {
+export async function research({ system, prompt, model = config.researchModel, maxUses = 8, effort = 'medium' }) {
   const messages = [{ role: 'user', content: prompt }];
   const blocks = [];
   for (let turn = 0; turn < 5; turn++) {
