@@ -39,12 +39,13 @@ function speechPrice(provider, text, model) {
 const soundPrice = (provider, seconds, kind) => {
   if (provider === 'commons') return 0;
   if (provider === 'stability_audio') return PRICES.stability.perGeneration;
+  if (provider === 'google_lyria') return PRICES.google.lyriaPerGeneration;
   if (provider === 'elevenlabs_sfx') return (seconds || 4) * PRICES.elevenlabs.sfxPerSecond;
   if (provider === 'mureka_music') return PRICES.mureka.perInstrumental;
   if (provider === 'minimax_music') return PRICES.minimax.musicPerRequest;
   return (seconds || 10) * (kind === 'music' ? PRICES.fal.musicPerSecond : PRICES.fal.sfxPerSecond);
 };
-const providerName = (p) => (p.startsWith('fal') ? 'fal' : p.startsWith('minimax') ? 'minimax' : p.startsWith('stability') ? 'stability' : p.startsWith('mureka') ? 'mureka' : p.startsWith('elevenlabs') ? 'elevenlabs' : p);
+const providerName = (p) => (p.startsWith('fal') ? 'fal' : p.startsWith('minimax') ? 'minimax' : p.startsWith('stability') ? 'stability' : p.startsWith('mureka') ? 'mureka' : p.startsWith('elevenlabs') ? 'elevenlabs' : p.startsWith('google') ? 'google' : p);
 
 export async function designVoice(provider, args) {
   if (provider === 'fish_app') return voices.design(provider, args);

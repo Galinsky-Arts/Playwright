@@ -192,6 +192,15 @@ if (process.env.DIAG_PROJECT) {
   for (const p of await many(`SELECT id, kind, settings->>'mode' AS mode FROM projects`)) await initSteps(p.id, p.kind, {}, p.mode || 'adapt');
 }
 
+// DIAG_LYRIA=1 makes one short Google Lyria clip at boot and logs what came back (live check).
+if (process.env.DIAG_LYRIA) {
+  import('./providers/soundscape.js').then(async ({ googleLyria }) => {
+    try {
+      const r = await googleLyria('A 1770s Boston parlour: harpsichord and string quartet, a tense, elegant minuet phrase.', 10);
+      console.log(`DIAG_LYRIA ok: ${r.buffer.length} bytes of ${r.ext} from ${r.model}`);
+    } catch (e) { console.log(`DIAG_LYRIA failed: ${e.message.slice(0, 800)}`); }
+  });
+}
 await startWorker();
 { const { startGc } = await import('./gc.js'); startGc(); }
 {

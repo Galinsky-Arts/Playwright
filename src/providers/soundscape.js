@@ -29,6 +29,7 @@ export async function music(provider, { prompt, seconds }) {
   if (provider === 'commons') return libraryMusic({ prompt, seconds });
   if (provider === 'stability_audio') return stableAudio(prompt, Math.max(5, seconds || 30), 'music');
   if (provider === 'mureka_music') return murekaMusic({ prompt, seconds });
+  if (provider === 'google_lyria') return googleLyria(prompt, seconds);
   const sec = Math.max(5, Math.min(seconds || 30, MUSIC_PROVIDERS[provider]?.maxSec || 120));
   if (provider === 'fal_elevenlabs_music') {
     const out = await runFal(process.env.FAL_MUSIC_MODEL || 'fal-ai/elevenlabs/music', { prompt, music_length_ms: Math.round(sec * 1000), force_instrumental: true });
@@ -284,3 +285,43 @@ async function elevenSfx(prompt, seconds, loop) {
   }
 }
 SFX_PROVIDERS.elevenlabs_sfx = { label: 'ElevenLabs Sound Effects', needs: 'ELEVENLABS_API_KEY', maxSec: 30 };
+
+// ---------------------------------------------------------------------------
+// Google Lyria 3 (Gemini API, generateContent). The Clip model makes up to 30 s,
+// which suits short theme, transition and sting cues; longer cues use the Pro model.
+// The key is the Gemini API key (GEMINI_API_KEY), sent as x-goog-api-key.
+const LYRIA_CLIP = process.env.GOOGLE_MUSIC_MODEL || 'lyria-3-clip-preview';
+const LYRIA_LONG = process.env.GOOGLE_MUSIC_LONG_MODEL || 'lyria-3-pro-preview';
+async function googleLyria(prompt, seconds) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw Object.assign(new Error('No Gemini API key is set (GEMINI_API_KEY)'), { permanent: true });
+  const model = (seconds || 20) > 30 ? LYRIA_LONG : LYRIA_CLIP;
+  const text = `${prompt} Instrumental only: no vocals, no singing, no lyrics. About ${Math.round(seconds || 20)} seconds long.`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const call = (generationConfig) => fetchJson(url, {
+    method: 'POST',
+    headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text }] }], ...(generationConfig ? { generationConfig } : {}) }),
+  }, `Google Lyria (${model})`);
+  let j;
+  try { j = await call({ responseModalities: ['AUDIO', 'TEXT'] }); }
+  catch (e) {
+    // If this model does not take the modalities option, ask again without it.
+    if (!/\b400\b/.test(e.message) || !/modalit|generation_?config|Invalid/i.test(e.message)) throw e;
+    j = await call(null);
+  }
+  const parts = (j.candidates || []).flatMap((c) => c.content?.parts || []);
+  const audio = parts.find((p) => (p.inlineData || p.inline_data)?.data);
+  if (!audio) {
+    const why = j.promptFeedback?.blockReason || j.candidates?.[0]?.finishReason || 'no audio in the response';
+    const e = new Error(`Google Lyria returned no audio (${why})`);
+    if (/SAFETY|BLOCK|PROHIBITED|RECITATION/i.test(why)) e.moderated = true;
+    throw e;
+  }
+  const d = audio.inlineData || audio.inline_data;
+  const mime = d.mimeType || d.mime_type || 'audio/mpeg';
+  const ext = /wav/.test(mime) ? 'wav' : /ogg/.test(mime) ? 'ogg' : /flac/.test(mime) ? 'flac' : 'mp3';
+  return { buffer: Buffer.from(d.data, 'base64'), ext, model };
+}
+MUSIC_PROVIDERS.google_lyria = { label: 'Google Lyria 3 (Gemini API)', needs: 'GEMINI_API_KEY', maxSec: 180 };
+export { googleLyria };
