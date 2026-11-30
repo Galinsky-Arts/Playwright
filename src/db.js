@@ -6,6 +6,9 @@ pg.types.setTypeParser(20, (v) => Number(v)); // BIGINT -> number (ids stay well
 const ssl = config.databaseUrl && /neon\.tech|sslmode=require/.test(config.databaseUrl)
   ? { rejectUnauthorized: false } : undefined;
 export const pool = new pg.Pool({ connectionString: config.databaseUrl, ssl, max: 10 });
+// A dropped idle connection (database restart, pooler recycling, quota stop) must not
+// crash the server: the pool replaces it, and queries in flight report their own error.
+pool.on('error', (e) => console.error('database connection dropped:', e.message));
 
 export const q = (text, params) => pool.query(text, params);
 export const one = async (text, params) => (await pool.query(text, params)).rows[0] || null;

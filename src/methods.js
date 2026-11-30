@@ -172,7 +172,7 @@ export async function writeWork({ project, progress, log: plog }) {
   for (const [i, st] of (p.stages || []).entries()) {
     await progress(0.05 + (i / Math.max(1, p.stages.length)) * 0.25, `${m.playwright} method: ${st.name}`);
     const r = await gen.structured({
-      system, operation: 'write_plan', maxTokens: 12000,
+      system, operation: 'write_plan', maxTokens: 48000,
       prompt: `${request}\n\n${notes.length ? `Work so far:\n${notes.map((n) => `## ${n.stage}\n${n.notes}`).join('\n\n')}\n\n` : ''}Now carry out this stage of the method.\nStage: ${st.name}\nPurpose: ${st.purpose}\nHow: ${st.instructions}\nIt must produce: ${st.output}`,
       schema: { type: 'object', properties: { notes: { type: 'string' } }, required: ['notes'] },
       fake: () => ({ notes: `Test notes for ${st.name}` }),
@@ -184,7 +184,7 @@ export async function writeWork({ project, progress, log: plog }) {
   // 2. The outline: scenes (or chapters) with beats, shaped by the structure rules.
   await progress(0.32, 'Outlining');
   const outline = await gen.structured({
-    system, operation: 'write_outline', maxTokens: 16000,
+    system, operation: 'write_outline', maxTokens: 64000,
     prompt: `${request}\n\nPlanning work:\n${workSoFar}\n\nNow outline the whole ${book ? 'book chapter by chapter' : 'play scene by scene'}, following the structure rules. Give each ${book ? 'chapter' : 'scene'} the length (in words) that its material needs.`,
     schema: OUTLINE_SCHEMA,
     fake: () => ({ title: 'Test Play', logline: 'A test.', characters: [{ name: 'Hateall', description: 'A tory', voice: 'gruff' }, { name: 'Sylla', description: 'A general', voice: 'weary' }], units: [{ heading: 'Scene 1', setting: 'A parlour', characters: ['Hateall', 'Sylla'], purpose: 'Conflict', beats: ['They argue'], target_words: 200 }] }),
@@ -199,7 +199,7 @@ export async function writeWork({ project, progress, log: plog }) {
       ? 'Write polished prose for reading aloud. Start with the chapter heading on its own line.'
       : 'Write it as a stage script: the scene heading on its own line, then each speech as "NAME. words", with brief stage directions in square brackets on their own lines (sounds, movements, settings). Use the character names exactly as in the cast.';
     const draft = await gen.structured({
-      system, operation: 'write_draft', maxTokens: 32000,
+      system, operation: 'write_draft', maxTokens: 64000,
       prompt: `${request}\n\nTitle: ${outline.title}\nLogline: ${outline.logline}\nCast:\n${outline.characters.map((c) => `- ${c.name}: ${c.description} Voice: ${c.voice}`).join('\n')}\n\nPlanning work:\n${workSoFar.slice(0, 20000)}\n\nWhole outline:\n${outline.units.map((x, k) => `${k + 1}. ${x.heading}: ${x.purpose}`).join('\n')}\n\n${prev ? `The end of the previous ${book ? 'chapter' : 'scene'}:\n"""${prev}"""\n\n` : ''}Now write ${book ? 'chapter' : 'scene'} ${i + 1}: ${u.heading}\nSetting: ${u.setting}\nCharacters: ${u.characters.join(', ')}\nPurpose: ${u.purpose}\nBeats:\n- ${u.beats.join('\n- ')}\nAbout ${u.target_words} words. ${format}`,
       schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
       fake: () => ({ text: `${u.heading}\n\nHATEALL. Then let them die!\n\nSYLLA. I tremble for the deed.` }),
@@ -208,7 +208,7 @@ export async function writeWork({ project, progress, log: plog }) {
     let text = draft.text;
     if (checklist.length) {
       const rev = await gen.structured({
-        system, operation: 'write_revise', maxTokens: 32000,
+        system, operation: 'write_revise', maxTokens: 64000,
         prompt: `Revise this ${book ? 'chapter' : 'scene'} the way ${m.playwright} revises, answering each checklist question honestly and fixing what fails. Keep the format, cast names and length.\n\nChecklist:\n- ${checklist.join('\n- ')}\n\nDraft:\n"""${text}"""`,
         schema: { type: 'object', properties: { checks: { type: 'array', items: { type: 'object', properties: { question: { type: 'string' }, finding: { type: 'string' } }, required: ['question', 'finding'] } }, text: { type: 'string' } }, required: ['checks', 'text'] },
         fake: () => ({ checks: [], text }),
