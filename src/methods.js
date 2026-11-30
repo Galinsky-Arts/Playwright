@@ -82,8 +82,8 @@ export async function suggest({ prompt, kind }) {
   const methods = await many(`SELECT id, playwright, title, process->>'summary' AS summary, process->>'best_for' AS best_for FROM methods WHERE status='ready' ORDER BY playwright`);
   if (!methods.length) return { recommendations: [], note: 'The Method Archive has no systematised methods yet. Add methods there, or write with the house method.' };
   const r = await gen.structured({
-    system: 'You recommend playwriting methods for a writing request. Recommend only methods from the list, and explain concretely why each suits this particular request.',
-    prompt: `Request (${kind === 'audiobook' ? 'a book to be read as an audiobook' : 'a radio play'}):\n"""${prompt}"""\n\nMethods in the archive:\n${methods.map((m) => `[${m.id}] ${m.playwright}${m.title ? ` — ${m.title}` : ''}: ${m.summary} Best for: ${m.best_for}`).join('\n')}\n\nRecommend the best few (up to 5), best first.`,
+    system: 'You match a writing request to playwrights by the kinds of plays they actually wrote: genre, tone, subject, form and structure (a comedy whodunit suits writers of comic mysteries; political satire suits satirists). Use what you know of each playwright\'s real body of work, plus their method notes. Recommend only playwrights from the list. In "why", name one or two of their real plays that most resemble the request and say in one short sentence what the request shares with them. Never invent a play.',
+    prompt: `Request (${kind === 'audiobook' ? 'a book to be read as an audiobook' : 'a radio play'}):\n"""${prompt}"""\n\nPlaywrights in the Method Archive:\n${methods.map((m) => `[${m.id}] ${m.playwright}${m.title ? ` — ${m.title}` : ''}: ${m.summary} Best for: ${m.best_for}`).join('\n')}\n\nRecommend the closest matches (at most 3, fewer if only one or two really fit), best first.`,
     schema: { type: 'object', properties: { recommendations: { type: 'array', items: { type: 'object', properties: { method_id: { type: 'integer' }, why: { type: 'string' } }, required: ['method_id', 'why'] } } }, required: ['recommendations'] },
     maxTokens: 6000, operation: 'method_suggest',
     fake: () => ({ recommendations: methods.slice(0, 3).map((m) => ({ method_id: m.id, why: 'Test reason' })) }),
@@ -144,11 +144,15 @@ export async function writeWork({ project, progress, log: plog }) {
   if (!m) throw Object.assign(new Error('The chosen method is no longer in the Method Archive.'), { permanent: true });
   if (s.methodId && m.status !== 'ready') throw new Error(`The ${m.playwright} method has not been systematised yet (status: ${m.status}). Open the Method Archive and wait for it, or press "Systematise again".`);
   const p = m.process;
-  const words = Math.round((s.targetMinutes || (book ? 60 : 30)) * (book ? 155 : 140));
   const form = book ? 'a book (prose, to be read aloud as an audiobook)' : 'a full-cast radio play';
   const system = `You are writing ${form} by following ${m.playwright}'s method exactly, as systematised below. Follow the method's principles and rules faithfully; do not substitute generic craft advice. Write original work.\n\n${rulesText(p)}`;
-  const research = project.research ? `Research notes: ${project.research.summary || ''}\nPeriod: ${project.research.period || ''}\nEra and accent: ${project.research.era_accent || ''}` : '';
-  const request = `The request:\n"""${project.prompt}"""\n${brief.style_notes ? `Other wishes: ${brief.style_notes}\n` : ''}${research}\nTarget length: about ${words.toLocaleString()} words.`;
+  const rs = project.research || {};
+  const mine = (rs.sources || []).filter((x) => x.provided && !x.error);
+  const research = project.research ? `Research notes: ${rs.summary || ''}\nPeriod: ${rs.period || ''}\nEra and accent: ${rs.era_accent || ''}` +
+    (mine.length ? `\nThe client's own research sources (the primary record; keep their facts):\n${mine.map((x) => `- ${x.title} <${x.url}>${x.note ? ` (${x.note})` : ''}`).join('\n')}` +
+      (rs.provided_text ? `\nWhat they say:\n"""${rs.provided_text.slice(0, 15000)}"""` : '') : '') : '';
+  // No length target: the work is as long as the story needs, and the audio is as long as the script.
+  const request = `The request:\n"""${project.prompt}"""\n${brief.style_notes ? `Other wishes: ${brief.style_notes}\n` : ''}${research}\nLength: none is set. Let the material decide how long the ${book ? 'book' : 'play'} is; do not pad or cut to reach a size.`;
 
   // 1. The method's planning stages, in order, each building on the last.
   const notes = [];
@@ -168,7 +172,7 @@ export async function writeWork({ project, progress, log: plog }) {
   await progress(0.32, 'Outlining');
   const outline = await gen.structured({
     system, operation: 'write_outline', maxTokens: 16000,
-    prompt: `${request}\n\nPlanning work:\n${workSoFar}\n\nNow outline the whole ${book ? 'book chapter by chapter' : 'play scene by scene'}, following the structure rules. Give each ${book ? 'chapter' : 'scene'} a target length so the total is about ${words} words.`,
+    prompt: `${request}\n\nPlanning work:\n${workSoFar}\n\nNow outline the whole ${book ? 'book chapter by chapter' : 'play scene by scene'}, following the structure rules. Give each ${book ? 'chapter' : 'scene'} the length (in words) that its material needs.`,
     schema: OUTLINE_SCHEMA,
     fake: () => ({ title: 'Test Play', logline: 'A test.', characters: [{ name: 'Hateall', description: 'A tory', voice: 'gruff' }, { name: 'Sylla', description: 'A general', voice: 'weary' }], units: [{ heading: 'Scene 1', setting: 'A parlour', characters: ['Hateall', 'Sylla'], purpose: 'Conflict', beats: ['They argue'], target_words: 200 }] }),
   });

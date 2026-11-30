@@ -126,3 +126,10 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .pill.lic-yellow { background: #b58a00; color: #fff; }
 .pill.lic-red { background: #a3262a; color: #fff; }
 .pill.lic-unknown { background: #666; color: #fff; }
+
+/* Method picker: one compact row */
+.method-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.method-row label.inline { margin: 0; }
+.method-row select { width: auto; max-width: 260px; padding: 4px 8px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line, #3a322a); font-size: 13px; }
+.chip button { background: none; border: 0; padding: 0 2px; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; }

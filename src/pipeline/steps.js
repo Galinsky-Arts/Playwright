@@ -3,7 +3,7 @@ import { q, one, many } from '../db.js';
 import { config } from '../config.js';
 import * as gen from '../providers/gen.js';
 import { available as voiceAvailable } from '../providers/voices.js';
-import { searchAll, fetchText, chunk } from '../sources.js';
+import { searchAll, fetchText, chunk, fetchResearchSource, parseSourceList } from '../sources.js';
 import { enqueueClips } from './clips.js';
 import { layout } from './layout.js';
 import { mixProject, masterProject } from './mix.js';
@@ -112,8 +112,27 @@ STEP_DEFS.source.run = async ({ project, progress, log }) => {
 };
 
 // ---------------------------------------------------------------- research
-STEP_DEFS.research.run = async ({ project, progress }) => {
-  const notes = await gen.research({ system: P.RESEARCH_SYSTEM, prompt: P.researchPrompt(project) });
+STEP_DEFS.research.run = async ({ project, progress, log }) => {
+  // The user's own research sources (PAM records, articles) are read first and lead the research.
+  const supplied = [], problems = [];
+  const list = parseSourceList(project.settings?.researchSources);
+  let budget = 90000;
+  for (const [i, src] of list.entries()) {
+    await progress(0.02 + (i / Math.max(1, list.length)) * 0.15, `Reading your source ${i + 1} of ${list.length}`);
+    try {
+      const r = await fetchResearchSource(src.url);
+      const text = r.text.slice(0, Math.max(2000, Math.min(25000, budget)));
+      budget -= text.length;
+      if (r.text.length < 200) problems.push(`${src.url}: the page had almost no readable text (${r.text.length} characters). If it is an app page, link the record's API or printable address, or paste the text as a note.`);
+      supplied.push({ ...src, title: r.title || src.note || src.url, text });
+      await log(`Read your source ${src.url} (${r.text.length.toLocaleString()} characters).`);
+    } catch (e) {
+      problems.push(`${src.url}: ${e.message}`);
+      supplied.push({ ...src, title: src.note || src.url, text: '', error: e.message });
+      await log(`Could not read your source ${src.url}: ${e.message}`, 'warn');
+    }
+  }
+  const notes = await gen.research({ system: P.RESEARCH_SYSTEM, prompt: P.researchPrompt(project, supplied) });
   await progress(0.6, 'Organising research');
   const r = await gen.structured({
     system: 'You turn research notes into a structured production bible for an audio production.',
@@ -121,8 +140,11 @@ STEP_DEFS.research.run = async ({ project, progress }) => {
     schema: P.RESEARCH_SCHEMA,
     fake: () => ({ summary: 'Test research', period: '1775, Boston', era_accent: '1770s Massachusetts Bay, educated colonial New England speech', characters: [{ name: 'Hateall', description: 'A tory', gender: 'male', age: 'middle-aged', voice_brief: 'gruff, booming baritone' }, { name: 'Sylla', description: 'A general', gender: 'male', age: 'older', voice_brief: 'weary bass' }], narrator_brief: 'Warm, clear narrator', music: { palette: 'fife and drum, harpsichord', avoid: 'synths', cues: ['opening theme'] }, soundscape: 'candlelit parlour', notes_for_user: [] }),
   });
-  await save(project.id, 'research', { ...r, raw: notes.text, sources: notes.sources });
-  return { message: `${r.characters.length} characters profiled; ${notes.sources.length} sources` };
+  const mine = supplied.map((x) => ({ title: x.title, url: x.url, note: x.note, provided: true, ...(x.error ? { error: x.error } : {}) }));
+  const sources = [...mine, ...notes.sources.filter((x) => !mine.some((m) => m.url === x.url))];
+  const provided_text = supplied.filter((x) => x.text).map((x) => `[${x.title}] ${x.url}${x.note ? ` (${x.note})` : ''}\n${x.text}`).join('\n\n---\n\n').slice(0, 60000);
+  await save(project.id, 'research', { ...r, notes_for_user: [...problems, ...(r.notes_for_user || [])], raw: notes.text, sources, provided_text });
+  return { message: `${r.characters.length} characters profiled; ${notes.sources.length} sources found${list.length ? `; ${supplied.filter((x) => !x.error).length} of ${list.length} of your sources read` : ''}` };
 };
 
 // ---------------------------------------------------------------- adapt
