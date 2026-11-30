@@ -29,7 +29,14 @@ export async function music(provider, { prompt, seconds }) {
   if (provider === 'commons') return libraryMusic({ prompt, seconds });
   if (provider === 'stability_audio') return stableAudio(prompt, Math.max(5, seconds || 30), 'music');
   if (provider === 'mureka_music') return murekaMusic({ prompt, seconds });
-  if (provider === 'google_lyria') return googleLyria(prompt, seconds);
+  if (provider === 'google_lyria') {
+    // Until the Google account has credit, music falls back to Stable Audio (and says so).
+    try { return await googleLyria(prompt, seconds); } catch (e) {
+      if (!/\b402\b|credits are depleted|billing/i.test(e.message) || !process.env.STABILITY_API_KEY) throw e;
+      console.log('Google Lyria has no credit; using Stable Audio for this cue');
+      return { ...(await stableAudio(prompt, Math.max(5, seconds || 30), 'music')), fellBackFrom: 'google_lyria' };
+    }
+  }
   const sec = Math.max(5, Math.min(seconds || 30, MUSIC_PROVIDERS[provider]?.maxSec || 120));
   if (provider === 'fal_elevenlabs_music') {
     const out = await runFal(process.env.FAL_MUSIC_MODEL || 'fal-ai/elevenlabs/music', { prompt, music_length_ms: Math.round(sec * 1000), force_instrumental: true });
