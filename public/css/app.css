@@ -133,3 +133,9 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .method-row select { width: auto; max-width: 260px; padding: 4px 8px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line, #3a322a); font-size: 13px; }
 .chip button { background: none; border: 0; padding: 0 2px; color: inherit; cursor: pointer; font-size: 14px; line-height: 1; }
+
+.track-btns { position: absolute; top: 2px; left: 70px; display: flex; gap: 3px; }
+.track-btns .tb { padding: 0 6px; height: 18px; line-height: 16px; font-size: 10px; font-weight: 700; border-radius: 4px; background: #120e0cdd; color: var(--muted); border: 1px solid #ffffff22; cursor: pointer; }
+.track-btns .tb.on { background: #c0392b; color: #fff; border-color: #c0392b; }
+.track-btns .tb.solo.on { background: var(--accent, #d4a53c); color: #1a1410; border-color: var(--accent, #d4a53c); }
+.track.silenced .clip { opacity: .35; }

@@ -10,7 +10,9 @@ const TRACKS = [
 const EMOTIONS = ['', 'neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'];
 const DEF_GAIN = (c) => (c.track === 'voice' ? 0 : c.track === 'sfx' ? (c.kind === 'ambience' ? -17 : -4) : c.params?.role === 'bed' ? -13 : c.params?.role === 'theme' ? 0 : -2);
 const est = (c) => c.duration_ms || (c.track === 'voice' ? Math.max(800, c.text.split(/\s+/).length * 380) : (c.params?.seconds || 4) * 1000);
-const span = (c) => (c.params?.loop && c.params?.target_ms ? c.params.target_ms : est(c));
+// How long a clip sounds on the timeline: looped ambience fills its scene; music is cut to its role's length.
+const span = (c) => (c.track === 'sfx' && c.kind === 'ambience' && c.params?.loop && c.params?.target_ms ? c.params.target_ms
+  : c.track === 'music' && c.params?.trim_ms ? Math.min(c.params.trim_ms, est(c)) : est(c));
 const hue = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) % 360; return h; };
 const color = (c) => (c.track === 'voice' ? `hsl(${hue(c.character_name || 'x')} 45% 38%)` : c.track === 'sfx' ? 'hsl(200 35% 32%)' : 'hsl(280 30% 34%)');
 
@@ -47,6 +49,16 @@ export async function renderStudio(root, projectId) {
 
   // ------------------------------------------------------------ playback
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  // Mute and solo per track: every clip plays through its track's gain.
+  const trackState = { muted: new Set(), solo: new Set() };
+  try { const saved = JSON.parse(sessionStorage.getItem(`pw-tracks-${projectId}`) || '{}'); trackState.muted = new Set(saved.muted || []); trackState.solo = new Set(saved.solo || []); } catch { /* none */ }
+  const trackGain = Object.fromEntries(TRACKS.map((t) => { const g = ctx.createGain(); g.connect(ctx.destination); return [t.key, g]; }));
+  const audible = (key) => (trackState.solo.size ? trackState.solo.has(key) : !trackState.muted.has(key));
+  const applyTracks = () => {
+    for (const t of TRACKS) trackGain[t.key].gain.setTargetAtTime(audible(t.key) ? 1 : 0, ctx.currentTime, 0.02);
+    try { sessionStorage.setItem(`pw-tracks-${projectId}`, JSON.stringify({ muted: [...trackState.muted], solo: [...trackState.solo] })); } catch { /* private mode */ }
+  };
+  applyTracks();
   const buffers = new Map();
   let playing = null; // { t0, from, sources, scheduled:Set, timer }
   const loadBuf = (c) => {
@@ -63,10 +75,10 @@ export async function renderStudio(root, projectId) {
       const buf = await loadBuf(c); if (!buf || playing !== p) return;
       const src = ctx.createBufferSource(); src.buffer = buf;
       const g = ctx.createGain(); g.gain.value = 10 ** ((DEF_GAIN(c) + (c.gain_db || 0)) / 20);
-      src.connect(g).connect(ctx.destination);
+      src.connect(g).connect(trackGain[c.track] || ctx.destination);
       let when = p.t0 + (c.start_ms - p.from) / 1000, offset = 0;
       const total = span(c) / 1000;
-      if (c.params?.loop && c.params?.target_ms > buf.duration * 1000) src.loop = true;
+      if (c.track === 'sfx' && c.kind === 'ambience' && c.params?.loop && c.params?.target_ms > buf.duration * 1000) src.loop = true;
       if (when < ctx.currentTime) { offset = ctx.currentTime - when; when = ctx.currentTime; }
       if (offset >= total) return;
       src.start(when, src.loop ? offset % buf.duration : offset);
@@ -114,7 +126,9 @@ export async function renderStudio(root, projectId) {
     for (let s = 0; s * pxPerSec < W; s += stepSec) ruler += `<span style="left:${s * pxPerSec}px">${fmtTime(s * 1000)}</span>`;
     let html = `<div class="ruler" id="ruler" style="width:${W}px">${ruler}</div>`;
     for (const t of TRACKS) {
-      html += `<div class="track" style="height:${t.h + 22}px;width:${W}px"><div class="track-label"><b>${t.label}</b></div>`;
+      html += `<div class="track ${audible(t.key) ? '' : 'silenced'}" style="height:${t.h + 22}px;width:${W}px"><div class="track-label"><b>${t.label}</b>`
+        + `<span class="track-btns"><button class="tb ${trackState.muted.has(t.key) ? 'on' : ''}" data-mute="${t.key}" title="Mute ${t.label}">M</button>`
+        + `<button class="tb solo ${trackState.solo.has(t.key) ? 'on' : ''}" data-solo="${t.key}" title="Solo ${t.label} (hear only this track)">S</button></span></div>`;
       for (const c of clips.filter((x) => x.track === t.key && x.start_ms != null)) {
         const w = Math.max(4, (span(c) / 1000) * pxPerSec);
         const label = c.track === 'voice' ? `${c.character_name || ''}: ${c.text}` : c.text;
@@ -129,6 +143,9 @@ export async function renderStudio(root, projectId) {
     inner.style.width = `${W}px`;
     observePeaks();
     $('#ruler').onclick = (e) => seek(((e.clientX - $('#ruler').getBoundingClientRect().left) / pxPerSec) * 1000);
+    const toggle = (set, key) => { set.has(key) ? set.delete(key) : set.add(key); applyTracks(); drawTimeline(); };
+    inner.querySelectorAll('[data-mute]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); toggle(trackState.muted, b.dataset.mute); }));
+    inner.querySelectorAll('[data-solo]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); toggle(trackState.solo, b.dataset.solo); }));
   }
 
   // Waveforms, drawn lazily for clips that scroll into view.
