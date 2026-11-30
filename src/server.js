@@ -12,6 +12,12 @@ import { api } from './routes/api.js';
 import './pipeline/runner.js';
 import './pipeline/clips.js';
 
+// Working directories (on the attached disk when DATA_DIR / TMPDIR point at it).
+{
+  const fs = await import('node:fs');
+  for (const d of [config.dataDir, process.env.TMPDIR].filter(Boolean)) fs.mkdirSync(d, { recursive: true });
+}
+
 const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '25mb' }));

@@ -35,7 +35,31 @@ export async function collectGarbage() {
 }
 
 export function startGc() {
-  const tick = () => collectGarbage().catch((e) => console.error('storage gc failed:', e.message));
+  const tick = () => {
+    collectGarbage().catch((e) => console.error('storage gc failed:', e.message));
+    pruneLocalCache().catch((e) => console.error('disk cache prune failed:', e.message));
+  };
   tick();
   setInterval(tick, 3 * 3600e3).unref();
+}
+
+// The local audio cache lives on the attached disk and survives restarts. Keep it
+// under DISK_CACHE_MAX_GB (default 6) by removing the least recently used files;
+// everything removed is still in the database and comes back when needed.
+import fs from 'node:fs';
+import path from 'node:path';
+import { config } from './config.js';
+
+export async function pruneLocalCache() {
+  const max = Number(process.env.DISK_CACHE_MAX_GB || 6) * 1024 ** 3;
+  const root = path.join(config.dataDir, 'projects');
+  const files = [];
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) walk(f); else { const s = fs.statSync(f); files.push({ f, size: s.size, t: Math.max(s.atimeMs, s.mtimeMs) }); } } };
+  try { walk(root); } catch { return; }
+  let total = files.reduce((a, x) => a + x.size, 0);
+  if (total <= max) return;
+  files.sort((a, b) => a.t - b.t);
+  let removed = 0;
+  for (const x of files) { if (total <= max * 0.8) break; try { fs.unlinkSync(x.f); total -= x.size; removed++; } catch { /* in use */ } }
+  console.log(`disk cache: removed ${removed} old file(s); ${(total / 1024 ** 3).toFixed(1)} GB kept`);
 }
