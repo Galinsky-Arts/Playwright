@@ -174,7 +174,13 @@ if (process.env.DIAG_PROJECT) {
 
 await startWorker();
 { const { startGc } = await import('./gc.js'); startGc(); }
-{ const { catchUpMethods } = await import('./methods.js'); catchUpMethods().catch((e) => console.error('method catch-up failed:', e.message)); }
+{
+  // Builds any method whose process is missing, at boot and then hourly (so methods
+  // saved while the Anthropic account was out of credit are built once it is topped up).
+  const { catchUpMethods } = await import('./methods.js');
+  const tick = () => catchUpMethods().catch((e) => console.error('method catch-up failed:', e.message));
+  tick(); setInterval(tick, 3600e3).unref();
+}
 keepAwake();
 app.listen(config.port, () => console.log(`Playwright listening on ${config.port}`));
 
