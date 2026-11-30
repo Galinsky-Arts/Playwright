@@ -238,7 +238,29 @@ async function adaptAudiobook({ project, progress, log }) {
 const tidy = (s) => s.replace(/_([^_]+)_/g, '$1').replace(/\[(Illustration|Footnote)[^\]]*\]/gi, '').replace(/[ \t]+/g, ' ').trim();
 
 // Replace the project's script with a new list of cues.
-async function writeCues(project, cues) {
+// Consecutive speech cues by the same character with nothing between them become
+// one cue: the actor performs the whole speech in one take, with one direction.
+export function mergeSpeeches(cues) {
+  const out = [];
+  for (const c of cues) {
+    const prev = out[out.length - 1];
+    const speech = (x) => x && (x.type === 'line' || x.type === 'narration') && x.text;
+    if (speech(c) && speech(prev) && prev.type === c.type && (prev.character || '') === (c.character || '') && !c.overlap_prev
+        && (prev.text.length + c.text.length) < 3000) {
+      prev.text = `${prev.text.trim()} ${c.text.trim()}`;
+      if (!prev.direction && c.direction) prev.direction = c.direction;
+      if (!prev.emotion && c.emotion) prev.emotion = c.emotion;
+      prev.pause_after_ms = c.pause_after_ms;
+      continue;
+    }
+    out.push({ ...c });
+  }
+  return out;
+}
+
+async function writeCues(project, rawCues) {
+  const cues = mergeSpeeches(rawCues);
+  const narrator = P.narratorName(project);
   await q('DELETE FROM clips WHERE project_id=$1', [project.id]);
   let scene = 0, sceneTitle = '', sceneSpace = '';
   for (let i = 0; i < cues.length; i++) {
@@ -253,7 +275,7 @@ async function writeCues(project, cues) {
     const track = c.type === 'sfx' ? 'sfx' : c.type === 'music' ? 'music' : 'voice';
     const kind = c.type === 'music' ? 'music' : c.type === 'sfx' ? (c.placement === 'background' ? 'ambience' : 'sfx') : c.type;
     const params = {
-      character_name: c.character || (c.type === 'narration' ? 'Narrator' : null),
+      character_name: c.type === 'narration' && (!c.character || /^(narrator|announcer)$/i.test(c.character)) ? narrator : c.character || null,
       role: c.role, seconds: c.seconds, placement: c.placement, nonverbal: c.nonverbal,
       pause_before_ms: c.pause_before_ms, pause_after_ms: c.pause_after_ms, speed: c.speed, pitch: c.pitch, overlap_prev: c.overlap_prev,
       // Acoustic space: the scene's room, unless this voice is somewhere else (a god above, a voice below).
@@ -273,11 +295,27 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
   const speakers = await many(`SELECT params->>'character_name' AS name, count(*)::int AS n FROM clips
                                WHERE project_id=$1 AND track='voice' GROUP BY 1 ORDER BY 2 DESC`, [project.id]);
   const profiles = new Map((research.characters || []).map((c) => [c.name.toLowerCase(), c]));
+  // Cast the whole play at once so every voice is clearly different from the others
+  // (sex, age, register, timbre, pace, accent shading), then design each from that plan.
+  if (project.kind !== 'audiobook' && speakers.length > 1) {
+    await progress(0.01, 'Planning a cast of clearly different voices');
+    const plan = await gen.structured({
+      system: 'You are the casting director of a radio drama company. A listener has only the voice to tell characters apart, so every voice must be unmistakably different from every other: vary sex where the text allows it, age, pitch register (bass, baritone, tenor, alto, soprano), timbre (gravelly, reedy, velvety, nasal, breathy, bright), pace and rhythm, and shading of the shared period accent. Never give two characters the same register and timbre.',
+      prompt: `Work: "${work}". Period and accent shared by the cast: ${research.era_accent || 'as the work requires'}.\nCharacters (with how often they speak):\n${speakers.map((x) => { const pr = profiles.get(String(x.name || '').toLowerCase()) || {}; return `- ${x.name} (${x.n} speeches): ${[pr.description, pr.gender, pr.age, pr.voice_brief, pr.real_voice].filter(Boolean).join('; ')}`; }).join('\n')}\n\nFor each character write a voice brief (2–3 sentences) for a voice designer: sex, age, register, timbre, pace, and the accent shading, chosen so that no two characters could be confused.`,
+      schema: { type: 'object', properties: { voices: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, voice_brief: { type: 'string' } }, required: ['name', 'voice_brief'] } } }, required: ['voices'] },
+      operation: 'cast_plan',
+      fake: () => ({ voices: speakers.map((x, k) => ({ name: x.name, voice_brief: `Test voice ${k}` })) }),
+    }).catch((e) => { log(`Casting plan skipped: ${e.message}`); return { voices: [] }; });
+    for (const v of plan.voices || []) {
+      const key = String(v.name).toLowerCase();
+      profiles.set(key, { ...(profiles.get(key) || { name: v.name }), voice_brief: v.voice_brief });
+    }
+  }
   let reused = 0, designed = 0;
   for (let i = 0; i < speakers.length; i++) {
     const name = speakers[i].name || 'Narrator';
     await progress(i / speakers.length, `Casting ${name}`);
-    const isNarrator = /^(narrator|announcer)$/i.test(name);
+    const isNarrator = /^(narrator|announcer)$/i.test(name) || name.toLowerCase() === P.narratorName(project).toLowerCase();
     const prof = profiles.get(name.toLowerCase()) || [...profiles.values()].find((p) => (p.aliases || []).some((a) => a.toLowerCase() === name.toLowerCase())) || {};
     let ch = await one('SELECT * FROM characters WHERE lower(work)=lower($1) AND lower(name)=lower($2)', [work, name]);
     if (!ch) {

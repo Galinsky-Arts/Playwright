@@ -1,18 +1,24 @@
 // Prompts and output schemas for the language-model steps.
 
+// Every level is acted by expert stage actors reciting a play: a sustained, truthful
+// performance in which feeling holds or grows naturally through a speech and a scene.
+const ACTORS = 'Performed by brilliant classical stage actors reciting a play for radio: a true, sustained performance with complete commitment, excellent diction and natural breathing. Emotion holds or grows steadily through a speech and across a scene; it never jumps from one state to another without a reason in the words, and no line starts at a peak it has not earned.';
 const INTENSITY = {
-  restrained: 'Understated, naturalistic, intimate.',
-  natural: 'Natural, engaged, clearly characterised.',
-  dramatic: 'Big, theatrical, golden-age radio drama: vivid contrasts, relish in the language, strong emotional peaks.',
-  'over the top': 'Extreme emotional exaggeration, taking its intensity (not its sound) from Chinese and Japanese opera: the voice swings violently, from the bottom of the range to the top within a single word or syllable; howls, sobs, shrieks and growls break through the words; every emotion is pushed past comfort so it cannot be mistaken, never smoothed into something pretty. Keep it inside Western radio-drama vocal style and keep every word intelligible, so a listener not raised on those traditions feels the emotion rather than the strangeness.',
+  restrained: `${ACTORS} Understated and intimate.`,
+  natural: `${ACTORS} Engaged and clearly characterised.`,
+  dramatic: `${ACTORS} Big, theatrical golden-age radio drama: relish in the language, vivid contrasts between characters, and strong peaks at the climaxes of scenes.`,
+  'over the top': `${ACTORS} Heightened to the scale of grand opera (its intensity, not its sound): passions are enormous and fully committed. The extremes (a cry, a sob, a roar) are kept for the true climaxes of a scene and are reached by building to them, so the performance stays believable; between climaxes the actors hold a strong, sustained intensity rather than shouting.`,
 };
 
-// How each delivery level should shape the written directions for a line.
+// How the written direction for a speech is shaped. One direction covers the whole
+// speech, so the actor plays one continuous arc instead of re-starting each sentence.
 const DIRECTION_GUIDE = {
-  dramatic: 'Directions name the emotion, its build and its peak (e.g. "low and trembling, rising to a cry on \'liberty\'").',
-  'over the top': 'Directions must name concrete vocal extremes, not just moods: where the pitch leaps or plunges ("cracks from a growl to a shriek on \'die\'"), where the voice breaks, sobs, roars, or drops to a hiss, and the single word each line peaks on. The emotion must be impossible to misread, even out of context.',
+  restrained: 'Each speech has one short direction (at most 8 words) for its sustained delivery.',
+  natural: 'Each speech has one short direction (at most 8 words) for its sustained delivery.',
+  dramatic: 'Each speech has one short direction (at most 10 words) naming its sustained feeling and, if it builds, where it ends up (e.g. "quiet contempt, hardening to open threat").',
+  'over the top': 'Each speech has one short direction (at most 10 words) naming its sustained feeling and, if it builds, where it ends up (e.g. "trembling grief, swelling to a howl at the end"). Reserve the most extreme words (shriek, roar, howl) for a scene\'s climax.',
 };
-export const directionGuide = (i) => DIRECTION_GUIDE[i] || 'Directions are short and actable.';
+export const directionGuide = (i) => DIRECTION_GUIDE[i] || DIRECTION_GUIDE.natural;
 export const intensityNote = (i) => INTENSITY[i] || INTENSITY.natural;
 
 // ------------------------------------------------------------------ brief
@@ -133,13 +139,13 @@ export const RESEARCH_SCHEMA = {
 export const ADAPT_SYSTEM = `You are an adapter of stage plays and prose into golden-age radio drama scripts (think Mercury Theatre On the Air). You produce a cue list: spoken lines, brief announcer narration, sound effects and music cues.
 Rules:
 - Keep the author's dialogue verbatim, in order, except where the client's edit instructions require a change. Make each required change as minimally as the client asked, and record every change in "edits".
-- Split long speeches into several consecutive "line" cues for the same character at natural breath points (each under about 600 characters).
-- Stage directions become sound effects, a short announcer line, or delivery notes — never read stage directions aloud verbatim. Use the announcer sparingly: an opening introduction, scene settings, and only what a listener cannot infer.
-- Give every line an actable "direction" and an "emotion", following the delivery guidance in the request.
+- A character's whole speech is ONE "line" cue, however many sentences it has, so the actor performs it in one take with one continuous arc. Never split a speech into several cues. Only a speech longer than about 2,500 characters may be divided, at a paragraph break.
+- Stage directions become sound effects, a short narrator line, or delivery notes — never read stage directions aloud verbatim. Use the narrator sparingly: an opening introduction, scene settings, and only what a listener cannot infer.
+- Give every speech ONE short "direction" for the whole speech, and an "emotion", following the delivery guidance in the request. Keep each character's feeling continuous from their previous speech unless the scene gives a reason to change it. Never put a different direction on part of a speech.
 - Every "scene" cue names the acoustic "space" the scene happens in (where the characters physically are). All voices in a scene share it. Only a voice that is genuinely somewhere else (a god speaking from the heavens, a voice from below, a voice through a door, a letter read in the mind) gets its own "space" on that line; otherwise leave the line's space "".
-- Use the cast-list name for every character on it (match exactly). A speaking character missing from the cast list keeps their own name from the speech heading (never reassign their lines to someone else). Use "Announcer" for narration.
-- Music cues: "theme" (opening/closing), "transition" (between scenes, 5–12 s), "bed" (quiet underscore for a scene), "sting" (2–4 s dramatic punctuation). Write each music prompt for an instrumental generator, naming period-correct instruments and mood, never anachronistic styles.
-- Sound effects: a vivid, specific description for a sound-effect generator; "placement" foreground (plays, then dialogue continues) or background (ambience under dialogue).
+- Use the cast-list name for every character on it (match exactly). A speaking character missing from the cast list keeps their own name from the speech heading (never reassign their lines to someone else). All narration is spoken by the narrator named in the request, as a "narration" cue with that exact name.
+- Music is brief and tied to the story: an opening "theme" of 10–15 s (the narrator starts speaking over its end), "transition" cues of 4–8 s between scenes, and "sting" cues of 2–4 s at real turning points. Do not write "bed" cues (no music under dialogue) unless the client asked for underscore. Each music prompt describes what is happening in the story at that moment and the feeling it needs, and names only instruments that existed in the work's period and place (for example harpsichord, string quartet, fife and drum, church organ, lute), played acoustically. Never call for electronic sounds, synthesizers, drum kits, pop, jazz, bossa nova, lounge, ambient or film-trailer styles.
+- Sound effects only where a listener will recognise the sound at once and it matters to the scene (a door slammed, a sword drawn, rain on a window, a crowd roaring). Skip subtle sounds that cannot be told apart in audio (a page turned in a quiet room, a dry cough). Write the prompt as the sound itself, short and concrete ("heavy oak door slams shut in a stone hall"), with its length in "seconds" (1–6 for an effect). "placement": foreground for an effect that plays between lines; background only for continuous ambience that sets a place (rain, wind, a crowd, a battlefield), 15–30 s, which is looped under the scene.
 - Every "line" and "narration" cue must contain the spoken words in "text", and every "sfx" and "music" cue its generator prompt in "prompt". A cue without them is useless.
 - Put anything the client should know (e.g. an instruction that conflicts with the scholarship) in "flags".`;
 
@@ -152,11 +158,12 @@ Client's edit instructions (apply all of them wherever they occur in this part):
 ${(b.edit_instructions || []).map((e) => `- ${e}`).join('\n') || '- none'}
 Other wishes: ${b.style_notes || 'none'}
 Research notes on names and sensitive passages: ${(r.notes_for_user || []).join(' | ') || 'none'}
-Cast: ${(r.characters || []).map((c) => c.name + (c.aliases?.length ? ` (also ${c.aliases.join(', ')})` : '')).join(', ')}, Announcer
+Cast: ${(r.characters || []).map((c) => c.name + (c.aliases?.length ? ` (also ${c.aliases.join(', ')})` : '')).join(', ')}
+Narrator: ${narratorName(p)} (speaks all narration${narratorName(p) !== 'Announcer' ? `, in their own person, as the author introducing and guiding the listener through their own work` : ''})
 Music palette: ${r.music?.palette || ''}. Avoid: ${r.music?.avoid || ''}. Soundscape: ${r.soundscape || ''}
 Music: ${p.settings.music ? 'yes' : 'no music cues'}. Sound effects: ${p.settings.sfx ? 'yes' : 'no sfx cues'}.
 
-This is part ${i + 1} of ${n}.${i === 0 ? ' Begin with an opening theme and an announcer introduction of the play and author.' : ''}${i === n - 1 ? ' End with a closing announcer line and closing theme.' : ' Do not conclude the play; it continues in the next part.'}
+This is part ${i + 1} of ${n}.${i === 0 ? ' Begin with a short opening theme and the narrator\'s introduction of the play.' : ''}${i === n - 1 ? ' End with a closing narrator line and a short closing theme.' : ' Do not conclude the play; it continues in the next part.'}
 ${prev.length ? `The previous part ended with these cues (do not repeat them):\n${JSON.stringify(prev)}` : ''}
 Use a "scene" cue whenever a new scene starts (scene number + title + space).
 
@@ -165,6 +172,15 @@ Text of this part:
 ${text}
 """`;
 };
+
+// Who narrates: by default the work's own author (e.g. Mercy Otis Warren introduces
+// her play); settings.narrator can name someone else, or "Announcer".
+export function narratorName(p) {
+  const n = p.settings?.narrator;
+  if (n && n !== 'author') return n;
+  const author = p.plan?.brief?.author;
+  return author && !/unknown|anonymous|original|^$/i.test(author) ? author : 'Announcer';
+}
 
 // Acoustic spaces the mixer knows (see src/pipeline/spaces.js).
 export const SPACE_ENUM = ['', 'small_room', 'parlour', 'tavern', 'hall', 'church', 'chamber_stone', 'outdoors', 'street', 'forest', 'battlefield', 'ship_deck', 'cellar', 'cave', 'heavens', 'underworld', 'intimate', 'dry'];
@@ -214,7 +230,10 @@ export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, rese
   const base = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || `${prof.gender || ''} ${prof.age || ''} voice for ${name}`;
   const era = research.era_accent ? `Accent and era (shared by the whole cast): ${research.era_accent}. ` : '';
   const real = prof.real_voice ? `Based on the real voice: ${prof.real_voice}. ` : '';
-  const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.' : isNarrator ? 'A classic radio-drama announcer: resonant, authoritative, crisp diction.' : `Performance: ${prof.dramatic_voice || intensityNote(intensity)}`;
+  const authorNarrator = isNarrator && !/^(narrator|announcer)$/i.test(name);
+  const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.'
+    : authorNarrator ? `${name} in person, the author, introducing and guiding the listener through their own work: a real person of their time and place, intelligent, poised and warm, with an expert actor's command of the words.`
+    : isNarrator ? 'A classic radio-drama narrator: resonant, authoritative, crisp diction.' : `Performance: ${prof.dramatic_voice || intensityNote(intensity)}`;
   return `${era}${real}${base.trim()} ${style} Character: ${name} in "${work}". Dry, clean studio recording with no reverb or background noise.`.slice(0, 1900);
 }
 
