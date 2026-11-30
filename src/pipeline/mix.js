@@ -108,7 +108,20 @@ async function processClip(c, file, tmpDir) {
 const layerDir = (projectId) => path.join(config.dataDir, 'premix', `project-${projectId}`);
 const layerFiles = (projectId) => ({ voice: path.join(layerDir(projectId), 'voice.flac'), sfx: path.join(layerDir(projectId), 'sfx.flac'), music: path.join(layerDir(projectId), 'music.flac') });
 
-export async function mixProject(projectId, progress = () => {}) {
+// One mix or master at a time on this server: two at once would not fit in the
+// 2 GB of disk (or the CPU), and each mix clears the previous project's layers.
+let queue = Promise.resolve();
+let busy = 0;
+function exclusive(fn, progress) {
+  if (busy++) Promise.resolve(progress?.(0.01, 'Waiting for another production to finish mixing')).catch(() => {});
+  const next = queue.then(fn, fn).finally(() => { busy--; });
+  queue = next.catch(() => {});
+  return next;
+}
+
+export const mixProject = (projectId, progress = () => {}) => exclusive(() => mixLayers(projectId, progress), progress);
+
+async function mixLayers(projectId, progress = () => {}) {
   const clips = await many(`SELECT * FROM clips WHERE project_id=$1 AND status='ready' AND audio_path IS NOT NULL AND start_ms IS NOT NULL ORDER BY start_ms`, [projectId]);
   if (!clips.some((c) => c.track === 'voice')) throw new Error('There is no recorded speech to mix yet.');
   // Only one project's layers are kept on disk at a time.
@@ -186,11 +199,13 @@ const MASTER_CHAIN = 'highpass=f=30,equalizer=f=250:t=q:w=1.2:g=-1.5,equalizer=f
   'highshelf=f=10000:g=1.5,acompressor=threshold=-20dB:ratio=2:attack=25:release=300:knee=4:makeup=1,' +
   'alimiter=limit=0.9:attack=5:release=60:level=false';
 
-export async function masterProject(projectId, progress = () => {}) {
+export const masterProject = (projectId, progress = () => {}) => exclusive(() => masterLayers(projectId, progress), progress);
+
+async function masterLayers(projectId, progress = () => {}) {
   if (!layersReady(projectId)) {
     // The server restarted since mixing (free hosting keeps no disk): mix again.
     await progress(0.02, 'Mix layers not on this server any more; mixing again first');
-    await mixProject(projectId, (f, m) => progress(0.02 + f * 0.5, m));
+    await mixLayers(projectId, (f, m) => progress(0.02 + f * 0.5, m));
   }
   const { inputs, chain } = sumGraph(projectId);
   await progress(0.55, 'Mastering: measuring loudness');
