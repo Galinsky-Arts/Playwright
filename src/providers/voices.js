@@ -160,7 +160,9 @@ async function fishDesignLong(name, description, passage) {
 
 export async function deleteProviderVoice(provider, providerVoiceId) {
   if (provider === 'fish' && providerVoiceId) {
-    await fetchJson(`https://api.fish.audio/model/${providerVoiceId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${config.fishKey}` } }, 'Fish delete model');
+    // Fish answers a successful delete with an empty body; 404 means it is already gone.
+    const r = await fetch(`https://api.fish.audio/model/${providerVoiceId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${config.fishKey}` } });
+    if (!r.ok && r.status !== 404) throw new Error(`Fish delete model ${r.status}: ${(await r.text()).slice(0, 200)}`);
   }
 }
 
