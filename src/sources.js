@@ -1,5 +1,6 @@
 // Finding and fetching public-domain texts.
 import { fetchJson } from './providers/http.js';
+import { fetchWithLogin } from './sitelogins.js';
 
 const UA = { 'User-Agent': 'PlaywrightStudio/0.1 (audio drama tool)' };
 
@@ -84,9 +85,7 @@ export async function fetchText(cand) {
     return (await r.text()).replace(/\r/g, '');
   }
   if (cand.origin === 'url') {
-    const r = await fetch(cand.url, { headers: UA });
-    if (!r.ok) throw new Error(`download ${r.status}`);
-    const t = await r.text();
+    const { body: t } = await fetchWithLogin(cand.url);
     return /<html|<body/i.test(t.slice(0, 2000)) ? htmlToText(t) : stripGutenberg(t);
   }
   throw new Error(`unknown source ${cand.origin}`);
@@ -142,4 +141,27 @@ export function chunk(text, size = 14000) {
   }
   if (cur.trim()) out.push(cur);
   return out;
+}
+
+// A research source the user supplied (a PAM record, an article, a court opinion).
+// Signs in to password-protected sites with the saved Site login.
+export async function fetchResearchSource(url) {
+  const r = await fetchWithLogin(url);
+  let title = '', text;
+  if (/json/i.test(r.type) || /^\s*[[{]/.test(r.body.slice(0, 5))) {
+    try { const j = JSON.parse(r.body); title = j.title || j.name || j.case?.title || ''; text = JSON.stringify(j, null, 1); } catch { text = r.body; }
+  } else if (/<html|<body/i.test(r.body.slice(0, 3000))) {
+    title = htmlToText(r.body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
+    text = htmlToText(r.body.replace(/<head[\s>][\s\S]*?<\/head>/i, '').replace(/<(nav|header|footer)[\s\S]*?<\/\1>/gi, ''));
+  } else text = r.body;
+  return { title: title.trim(), text: text.trim(), url: r.url };
+}
+
+// "https://... optional note" per line -> [{ url, note }]
+export function parseSourceList(v) {
+  if (Array.isArray(v)) return v.filter((x) => x && /^https?:\/\//i.test(x.url)).map((x) => ({ url: x.url.trim(), note: String(x.note || '').trim() }));
+  return String(v || '').split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
+    const m = l.match(/(https?:\/\/\S+)/i);
+    return m ? { url: m[1].replace(/[),.;]+$/, ''), note: l.replace(m[0], '').replace(/^[\s:—-]+|[\s:—-]+$/g, '') } : null;
+  }).filter(Boolean);
 }

@@ -16,7 +16,8 @@ import { VOICE_PROVIDERS, available as voiceAvailable } from '../providers/voice
 import { MUSIC_PROVIDERS, SFX_PROVIDERS, musicAvailable } from '../providers/soundscape.js';
 import { LICENCES, LICENCES_CHECKED } from '../licences.js';
 import { save as saveBlob } from '../storage.js';
-import { searchAll, fetchText } from '../sources.js';
+import { searchAll, fetchText, fetchResearchSource, parseSourceList } from '../sources.js';
+import { listLogins, saveLogin, deleteLogin } from '../sitelogins.js';
 
 export const api = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 10 } });
@@ -64,7 +65,8 @@ api.post('/projects', wrap(async (req, res) => {
   for (const methodId of runs) {
     const m = methodId ? await one('SELECT playwright FROM methods WHERE id=$1', [methodId]) : null;
     if (methodId && !m) throw bad(`No method ${methodId} in the archive`);
-    const s = { ...defaultSettings(kind), ...settings, mode, ...(mode === 'write' ? { methodId } : {}) };
+    const s = { ...defaultSettings(kind), ...settings, mode, researchSources: parseSourceList(settings.researchSources), ...(mode === 'write' ? { methodId } : {}) };
+    delete s.targetMinutes; // length follows the script as written
     const t = mode === 'write' && m && runs.length > 1 ? `${title || 'Untitled'} (${m.playwright} method)` : title || 'Untitled';
     const p = await one(`INSERT INTO projects (kind, prompt, title, settings, source) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
       [kind, prompt, t, s, sourceText && mode === 'adapt' ? { origin: 'pasted', text: sourceText } : {}]);
@@ -83,6 +85,7 @@ api.get('/projects/:id', wrap(async (req, res) => {
   const sourceLen = p.source?.text?.length || 0;
   p.source = { ...p.source, text: undefined, preview: p.source?.text?.slice(0, 4000), length: sourceLen };
   if (p.research?.raw) p.research.raw = p.research.raw.slice(0, 20000);
+  if (p.research) delete p.research.provided_text;
   const [steps, cast, counts, events, renders] = await Promise.all([
     many('SELECT * FROM steps WHERE project_id=$1 ORDER BY ord', [pid]),
     many(`SELECT c.*, v.name AS voice_name, v.provider AS voice_provider, v.sample_path AS voice_sample,
@@ -102,7 +105,7 @@ api.patch('/projects/:id', wrap(async (req, res) => {
   const { title, settings, brief, research, prompt } = req.body || {};
   if (title != null) await q('UPDATE projects SET title=$2 WHERE id=$1', [pid, title]);
   if (prompt != null) await q('UPDATE projects SET prompt=$2 WHERE id=$1', [pid, prompt]);
-  if (settings) await q('UPDATE projects SET settings = settings || $2 WHERE id=$1', [pid, settings]);
+  if (settings) await q('UPDATE projects SET settings = settings || $2 WHERE id=$1', [pid, settings.researchSources !== undefined ? { ...settings, researchSources: parseSourceList(settings.researchSources) } : settings]);
   if (brief) await q(`UPDATE projects SET plan = jsonb_set(plan, '{brief}', COALESCE(plan->'brief','{}') || $2) WHERE id=$1`, [pid, brief]);
   if (research) await q('UPDATE projects SET research = research || $2 WHERE id=$1', [pid, research]);
   await q('UPDATE projects SET updated_at=now() WHERE id=$1', [pid]);
@@ -478,4 +481,23 @@ api.post('/methods/:id/systematize', wrap(async (req, res) => {
 api.post('/methods/suggest', wrap(async (req, res) => {
   const { suggest } = await import('../methods.js');
   res.json(await suggest({ prompt: String(req.body?.prompt || ''), kind: req.body?.kind }));
+}));
+
+// ------------------------------------------------------------------ site logins
+// Passwords for password-protected sites that research sources link to (PAM and the
+// other gated sites). Saved encrypted; the browser only ever sees which sites have one.
+api.get('/site-logins', wrap(async (req, res) => { res.json(await listLogins()); }));
+api.post('/site-logins', wrap(async (req, res) => {
+  const { host, label, gatePassword, token } = req.body || {};
+  res.json({ host: await saveLogin({ host, label, gatePassword, token }) });
+}));
+api.delete('/site-logins/:host', wrap(async (req, res) => { await deleteLogin(req.params.host); res.json({ ok: true }); }));
+// Try reading one address the way the research step will, and say what came back.
+api.post('/site-logins/test', wrap(async (req, res) => {
+  const url = String(req.body?.url || '').trim();
+  if (!/^https?:\/\//i.test(url)) throw bad('Give a full address starting with https://');
+  try {
+    const r = await fetchResearchSource(url);
+    res.json({ ok: true, title: r.title, chars: r.text.length, sample: r.text.slice(0, 400) });
+  } catch (e) { res.json({ ok: false, error: e.message, needsLogin: e.needsLogin || null }); }
 }));

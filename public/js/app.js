@@ -20,6 +20,7 @@ async function route() {
     if (page === 'methods') return await renderMethods(id ? Number(id) : null);
     if (page === 'licences') return await renderLicences();
     if (page === 'costs') return await renderCosts();
+    if (page === 'logins') return await renderLogins();
     return await renderHome();
   } catch (e) { app.innerHTML = `<div class="card error">${esc(e.message)}</div>`; }
 }
@@ -65,8 +66,10 @@ async function renderHome() {
         <p class="small muted" style="margin:6px 0">Pick one or more. Each method you tick becomes its own production from the same request, so you can compare them.${ready.length ? '' : ' The <a href="#/methods">Method Archive</a> has no methods yet, so this will use the house method.'}</p>
         ${suggestions ? (suggestions.recommendations.length ? `<div class="small" style="margin-bottom:8px"><b>Recommended</b>${suggestions.recommendations.map((r) => `<label style="display:block;margin:6px 0;color:var(--text)"><input type="checkbox" data-method="${r.method_id}" checked> <b>${esc(r.playwright)}</b>${r.title ? ` — ${esc(r.title)}` : ''}<br><span class="muted">${esc(r.why)}</span></label>`).join('')}</div>` : `<p class="small muted">${esc(suggestions.note || 'No recommendation.')}</p>`) : ''}
         ${ready.length ? `<details ${suggestions ? '' : 'open'}><summary>All methods (${ready.length})</summary>${ready.filter((x) => !suggestions?.recommendations.some((r) => r.method_id === Number(x.id))).map((x) => `<label style="display:block;margin:4px 0;color:var(--text)" class="small"><input type="checkbox" data-method="${x.id}"> <b>${esc(x.playwright)}</b>${x.title ? ` — ${esc(x.title)}` : ''} <span class="muted">${esc((x.summary || '').slice(0, 140))}</span></label>`).join('')}</details>` : ''}
-        <label>Length (minutes of audio)</label><input id="minutes" type="number" min="5" max="240" value="${kind === 'audiobook' ? 60 : 30}" style="width:120px">
       </div>` : ''}
+      <label>Research sources (optional): one link per line, such as PAM records, articles or court documents. Text after a link on the same line is kept as a note.</label>
+      <textarea id="rsources" style="min-height:70px" placeholder="https://pam-em80.onrender.com/... the case this play is about"></textarea>
+      <p class="tiny muted" style="margin:4px 0 0">Research reads these first and treats them as the primary record. For password-protected sites like PAM, save the password under <a href="#/logins">Site logins</a> so the server can get in.</p>
       <div class="grid2">
         <div><label>Title (optional — ${mode === 'write' ? 'one is chosen while writing' : 'found automatically'})</label><input id="title"></div>
         <div><label>Email the finished file to</label><input id="email" type="email" value="${esc(d.email || localStorage.getItem('pw.email') || '')}"></div>
@@ -99,7 +102,7 @@ async function renderHome() {
         <a class="btn sm" href="#/studio/${p.id}">Studio</a></div>`).join('') : '<p class="muted">Nothing yet.</p>'}
     </div></div>`;
 
-    const keepPrompt = (fn) => () => { const pv = app.querySelector('#prompt')?.value; fn(); draw(); if (pv) app.querySelector('#prompt').value = pv; };
+    const keepPrompt = (fn) => () => { const pv = app.querySelector('#prompt')?.value, sv = app.querySelector('#rsources')?.value; fn(); draw(); if (pv) app.querySelector('#prompt').value = pv; if (sv) app.querySelector('#rsources').value = sv; };
     app.querySelectorAll('[data-kind]').forEach((b) => (b.onclick = keepPrompt(() => { kind = b.dataset.kind; localStorage.setItem('pw.kind', kind); })));
     app.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = keepPrompt(() => { mode = b.dataset.mode; localStorage.setItem('pw.mode', mode); suggestions = null; })));
     const sug = app.querySelector('#suggest');
@@ -125,7 +128,8 @@ async function renderHome() {
       // If the user left the music/sfx boxes at their defaults, let their written request decide.
       if (settings.music === d.music) delete settings.musicFromBrief;
       if (v('sfx') && settings.sfx === d.sfx) delete settings.sfxFromBrief;
-      if (mode === 'write') { settings.mode = 'write'; settings.targetMinutes = Number(v('minutes').value) || 30; }
+      if (mode === 'write') settings.mode = 'write';
+      settings.researchSources = v('rsources').value;
       const methodIds = mode === 'write' ? [...app.querySelectorAll('[data-method]:checked')].map((x) => Number(x.dataset.method)) : [];
       const r = await api('/projects', { body: { kind, prompt: v('prompt').value, title: v('title').value, modes, settings, methodIds, sourceText: v('sourceText')?.value.trim() || undefined } });
       if (r.ids?.length > 1) { toast(`${r.ids.length} productions started, one per method`); location.hash = '#/'; route(); } else location.hash = `#/project/${r.id}`;
@@ -269,11 +273,14 @@ function renderDetail(el, key, d, m, reload) {
       <label>Narrator / announcer</label><textarea id="nb">${esc(r.narrator_brief)}</textarea>
       <label>Music palette</label><textarea id="mp">${esc(r.music?.palette)}</textarea>
       <label>Avoid (anachronisms)</label><input id="ma" value="${esc(r.music?.avoid)}">
-      ${(r.sources || []).length ? `<details><summary>${r.sources.length} sources</summary><ul class="small">${r.sources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul></details>` : ''}
+      ${(r.sources || []).length ? `<details><summary>${r.sources.length} sources</summary><ul class="small">${r.sources.map((s) => `<li>${s.provided ? '<b>Yours:</b> ' : ''}<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a>${s.error ? ` <span class="muted">(not read: ${esc(s.error)})</span>` : ''}</li>`).join('')}</ul></details>` : ''}
+      <label>Your research sources: one link per line, with an optional note after it</label>
+      <textarea id="rs" style="min-height:70px" placeholder="https://pam-em80.onrender.com/...">${esc((p.settings?.researchSources || []).map((x) => `${x.url}${x.note ? ` ${x.note}` : ''}`).join('\n'))}</textarea>
+      <p class="tiny muted" style="margin:4px 0 0">After changing these, press Redo on Research so it reads them. Password-protected sites need a <a href="#/logins">Site login</a>.</p>
       <div style="margin-top:10px"><button class="primary" id="save">Save</button></div>`;
     el.querySelector('#save').onclick = (e) => act(e.target, async () => {
       const chars = (r.characters || []).map((c, i) => ({ ...c, voice_brief: el.querySelector(`[data-vb="${i}"]`).value }));
-      await api(`/projects/${pid}`, { method: 'PATCH', body: { research: { characters: chars, narrator_brief: el.querySelector('#nb').value, music: { ...r.music, palette: el.querySelector('#mp').value, avoid: el.querySelector('#ma').value } } } });
+      await api(`/projects/${pid}`, { method: 'PATCH', body: { settings: { researchSources: el.querySelector('#rs').value }, research: { characters: chars, narrator_brief: el.querySelector('#nb').value, music: { ...r.music, palette: el.querySelector('#mp').value, avoid: el.querySelector('#ma').value } } } });
       reload();
     }, 'Saved');
     return;
@@ -523,4 +530,34 @@ async function renderMethods(openId) {
     if (!['ready', 'failed'].includes(x.status)) pollTimer = setTimeout(() => { if (location.hash === `#/methods/${openId}`) renderMethods(openId); }, 5000);
     el.scrollIntoView({ block: 'start' });
   }
+}
+
+// ------------------------------------------------------------------ site logins
+async function renderLogins() {
+  const rows = await api('/site-logins');
+  app.innerHTML = `<div class="card"><h1>Site logins</h1>
+    <p class="small muted">Research sources on password-protected sites (PAM, and the other sites behind a "Private preview" password page) can only be read if the server knows the password. Save it here once per site. It is stored encrypted and never shown again; to change it, save the site again.</p>
+    <div class="grid2">
+      <div><label>Site address</label><input id="lh" placeholder="pam-em80.onrender.com"></div>
+      <div><label>Name (optional)</label><input id="ll" placeholder="PAM"></div>
+      <div><label>Site password</label><input id="lp" type="password" autocomplete="new-password"></div>
+      <div><label>Access key (optional, sent as a Bearer token)</label><input id="lt" type="password" autocomplete="new-password"></div>
+    </div>
+    <div style="margin-top:12px"><button class="primary" id="lsave">Save login</button></div></div>
+    <div class="card"><h2>Saved</h2>${rows.length ? `<div class="list">${rows.map((r) => `<div class="row"><div class="grow"><b>${esc(r.label || r.host)}</b> <span class="small muted">${esc(r.host)} · ${[r.hasPassword && 'password', r.hasToken && 'access key'].filter(Boolean).join(' + ')} · saved ${esc(ago(r.updated_at))}</span></div>
+      <button class="sm" data-del="${esc(r.host)}">Remove</button></div>`).join('')}</div>` : '<p class="small muted">None yet.</p>'}</div>
+    <div class="card"><h2>Test a link</h2><p class="small muted">Reads one address the way Research will, and shows what came back.</p>
+      <div class="row"><input id="tu" class="grow" placeholder="https://pam-em80.onrender.com/..."><button id="tgo">Test</button></div><div id="tout" class="small" style="margin-top:8px"></div></div>`;
+  const v = (id) => app.querySelector(`#${id}`);
+  v('lsave').onclick = (e) => act(e.target, async () => {
+    await api('/site-logins', { body: { host: v('lh').value, label: v('ll').value, gatePassword: v('lp').value, token: v('lt').value } });
+    route();
+  }, 'Login saved');
+  app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => confirm(`Remove the login for ${b.dataset.del}?`) && act(b, async () => { await api(`/site-logins/${encodeURIComponent(b.dataset.del)}`, { method: 'DELETE' }); route(); })));
+  v('tgo').onclick = (e) => act(e.target, async () => {
+    const r = await api('/site-logins/test', { body: { url: v('tu').value } });
+    v('tout').innerHTML = r.ok ? `<b>Read it.</b> ${esc(r.title || '')} (${r.chars.toLocaleString()} characters)<pre style="white-space:pre-wrap">${esc(r.sample)}</pre>`
+      : `<span class="error">${esc(r.error)}</span>${r.needsLogin ? ` <a href="#" id="fill">Add a login for ${esc(r.needsLogin)}</a>` : ''}`;
+    const f = app.querySelector('#fill'); if (f) f.onclick = (ev) => { ev.preventDefault(); v('lh').value = r.needsLogin; v('lp').focus(); };
+  });
 }

@@ -54,7 +54,15 @@ Rank the candidates that are this exact work (prefer complete texts; Project Gut
 // ------------------------------------------------------------------ research
 export const RESEARCH_SYSTEM = `You are a dramaturg and sound designer researching a literary work for an audio production. Use web search to check facts. Be specific and historically careful; cite what you rely on.`;
 
-export const researchPrompt = (p) => {
+const suppliedText = (supplied = []) => {
+  const ok = supplied.filter((x) => x.text);
+  if (!ok.length) return '';
+  return `\n\nThe client supplied these research sources. Treat them as the primary record: build on them first, keep their facts, names and dates exactly, and cite them by their address. Use web search to check and extend them, and say clearly where other sources disagree.\n\n${ok.map((x, i) => `SOURCE ${i + 1}: ${x.title} <${x.url}>${x.note ? `\nClient's note: ${x.note}` : ''}\n"""${x.text}"""`).join('\n\n')}`;
+};
+
+export const researchPrompt = (p, supplied = []) => `${researchPromptBase(p)}${suppliedText(supplied)}`;
+
+const researchPromptBase = (p) => {
   const b = p.plan.brief || {};
   const t = p.source?.text || '';
   if (p.settings?.mode === 'write') {
