@@ -46,6 +46,40 @@ async function renderHome() {
   let mode = localStorage.getItem('pw.mode') || 'adapt';
   let suggestions = null; // method recommendations for the current request
   let chosen = []; // method ids picked for a written work (none = the house method)
+  let auto = new Set(); // ids chosen by the suggester, replaced when the description changes
+  let suggestTimer = null, suggestedFor = '', suggesting = false;
+  // Once the description is written (and again when it changes a lot), suggest the playwrights
+  // whose own plays are most like it. Picks the user made by hand stay.
+  const autoSuggest = async () => {
+    const pv = app.querySelector('#prompt')?.value.trim() || '';
+    if (mode !== 'write' || pv.length < 30 || pv === suggestedFor || !methods.some((x) => x.status === 'ready')) return;
+    suggestedFor = pv; suggesting = true; renderMethodRow();
+    try {
+      const r = await api('/methods/suggest', { body: { prompt: pv, kind } });
+      if (suggestedFor !== pv) return; // a newer description is on its way
+      suggestions = r;
+      chosen = chosen.filter((x) => !auto.has(x));
+      auto = new Set(r.recommendations.map((x) => x.method_id).filter((x) => !chosen.includes(x)));
+      chosen = [...auto, ...chosen];
+    } catch (e) { suggestions = { recommendations: [], note: `Could not suggest methods: ${e.message}` }; }
+    suggesting = false; renderMethodRow();
+  };
+  const renderMethodRow = () => {
+    const row = app.querySelector('#mrow'); if (!row) return;
+    const ready = methods.filter((x) => x.status === 'ready');
+    const whyOf = (mid) => suggestions?.recommendations.find((r) => r.method_id === mid)?.why;
+    row.innerHTML = `<label class="inline">Method</label>
+      ${chosen.length ? chosen.map((mid) => { const x = ready.find((r) => Number(r.id) === mid); const why = whyOf(mid); return x ? `<span class="chip" title="${esc(why || x.summary || '')}">${auto.has(mid) ? '★ ' : ''}${esc(x.playwright)}<button data-unpick="${mid}" aria-label="Remove">×</button></span>` : ''; }).join('') : '<span class="chip muted">House method</span>'}
+      ${ready.some((x) => !chosen.includes(Number(x.id))) ? `<select id="mpick"><option value="">${chosen.length ? '+ Compare with…' : '+ Choose a playwright…'}</option>${ready.filter((x) => !chosen.includes(Number(x.id))).map((x) => `<option value="${x.id}">${esc(x.playwright)}${x.title ? ` — ${esc(x.title)}` : ''}</option>`).join('')}</select>` : ''}
+      <span class="tiny muted">${suggesting ? 'Finding playwrights whose plays are like this…'
+        : !ready.length ? 'The <a href="#/methods">Method Archive</a> is empty, so the house method is used.'
+        : suggestions && !suggestions.recommendations.length ? esc(suggestions.note || 'No close match in the archive; the house method will be used.')
+        : auto.size ? '★ suggested from your description (hover for why)' : chosen.length ? '' : 'Suggestions appear once you describe the play.'}
+        ${chosen.length > 1 ? ` · ${chosen.length} productions, one per method` : ''}</span>`;
+    const pick = row.querySelector('#mpick');
+    if (pick) pick.onchange = () => { if (pick.value) chosen.push(Number(pick.value)); renderMethodRow(); };
+    row.querySelectorAll('[data-unpick]').forEach((b) => (b.onclick = () => { const mid = Number(b.dataset.unpick); chosen = chosen.filter((x) => x !== mid); auto.delete(mid); renderMethodRow(); }));
+  };
   const methods = await api('/methods').catch(() => []);
   const draw = () => {
     const order = (mode === 'write' ? m.stepOrderWrite : m.stepOrder)[kind], d = m.defaults[kind];
@@ -62,14 +96,7 @@ async function renderHome() {
       <textarea id="prompt" class="prompt" placeholder="${mode === 'write' ? 'e.g. A radio play about Mercy Otis Warren writing The Group by candlelight while British soldiers patrol Plymouth, 1775. Furious, funny, defiant.' : kind === 'radio_play'
         ? 'e.g. Make Mercy Otis Warren\'s \'The Group\' into a radio play. Replace N---- with Lord North. Make it super dramatic.'
         : 'e.g. Make an audiobook of Pride and Prejudice with a warm, witty English narrator.'}"></textarea>
-      ${mode === 'write' ? `<div class="method-row">
-        <label class="inline">Method</label>
-        ${chosen.length ? chosen.map((mid) => { const x = ready.find((r) => Number(r.id) === mid); const why = suggestions?.recommendations.find((r) => r.method_id === mid)?.why; return x ? `<span class="chip" title="${esc(why || x.summary || '')}">${why ? '★ ' : ''}${esc(x.playwright)}<button data-unpick="${mid}" aria-label="Remove">×</button></span>` : ''; }).join('') : '<span class="chip muted">House method</span>'}
-        ${ready.some((x) => !chosen.includes(Number(x.id))) ? `<select id="mpick"><option value="">${chosen.length ? '+ Compare with…' : '+ Choose a playwright…'}</option>${ready.filter((x) => !chosen.includes(Number(x.id))).map((x) => `<option value="${x.id}">${esc(x.playwright)}${x.title ? ` — ${esc(x.title)}` : ''}</option>`).join('')}</select>` : ''}
-        ${ready.length ? '<button id="suggest" class="sm">Suggest</button>' : '<a class="small" href="#/methods">Method Archive is empty</a>'}
-        ${chosen.length > 1 ? `<span class="tiny muted">${chosen.length} productions, one per method</span>` : ''}
-        ${suggestions && !suggestions.recommendations.length ? `<span class="tiny muted">${esc(suggestions.note || 'No recommendation.')}</span>` : ''}
-      </div>` : ''}
+      ${mode === 'write' ? '<div class="method-row" id="mrow"></div>' : ''}
       <label>Research sources (optional): one link per line, such as PAM records, articles or court documents. Text after a link on the same line is kept as a note.</label>
       <textarea id="rsources" style="min-height:70px" placeholder="https://pam-em80.onrender.com/... the case this play is about"></textarea>
       <p class="tiny muted" style="margin:4px 0 0">Research reads these first and treats them as the primary record. For password-protected sites like PAM, save the password under <a href="#/logins">Site logins</a> so the server can get in.</p>
@@ -106,19 +133,12 @@ async function renderHome() {
     </div></div>`;
 
     const keepPrompt = (fn) => () => { const pv = app.querySelector('#prompt')?.value, sv = app.querySelector('#rsources')?.value; fn(); draw(); if (pv) app.querySelector('#prompt').value = pv; if (sv) app.querySelector('#rsources').value = sv; };
-    app.querySelectorAll('[data-kind]').forEach((b) => (b.onclick = keepPrompt(() => { kind = b.dataset.kind; localStorage.setItem('pw.kind', kind); })));
-    app.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = keepPrompt(() => { mode = b.dataset.mode; localStorage.setItem('pw.mode', mode); suggestions = null; chosen = []; })));
-    const sug = app.querySelector('#suggest');
-    if (sug) sug.onclick = (e) => act(e.target, async () => {
-      const pv = app.querySelector('#prompt').value;
-      if (!pv.trim()) throw new Error('Describe what to write first.');
-      suggestions = await api('/methods/suggest', { body: { prompt: pv, kind } });
-      chosen = [...new Set([...chosen, ...suggestions.recommendations.map((r) => r.method_id)])];
-      keepPrompt(() => {})();
-    });
-    const pick = app.querySelector('#mpick');
-    if (pick) pick.onchange = keepPrompt(() => { if (pick.value) chosen.push(Number(pick.value)); });
-    app.querySelectorAll('[data-unpick]').forEach((b) => (b.onclick = keepPrompt(() => { chosen = chosen.filter((x) => x !== Number(b.dataset.unpick)); })));
+    app.querySelectorAll('[data-kind]').forEach((b) => (b.onclick = keepPrompt(() => { kind = b.dataset.kind; localStorage.setItem('pw.kind', kind); suggestedFor = ''; })));
+    app.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = keepPrompt(() => { mode = b.dataset.mode; localStorage.setItem('pw.mode', mode); suggestions = null; chosen = []; auto = new Set(); suggestedFor = ''; })));
+    renderMethodRow();
+    const promptEl = app.querySelector('#prompt');
+    if (mode === 'write') promptEl.oninput = () => { clearTimeout(suggestTimer); suggestTimer = setTimeout(autoSuggest, 1500); };
+    if (mode === 'write') setTimeout(autoSuggest, 0); // a description already typed before switching to Write
     const setSeg = (seg, v) => seg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.v === v));
     app.querySelectorAll('.seg[data-step]').forEach((seg) => seg.querySelectorAll('button').forEach((b) => (b.onclick = () => setSeg(seg, b.dataset.v))));
     app.querySelectorAll('[data-all]').forEach((b) => (b.onclick = () => app.querySelectorAll('.seg[data-step]').forEach((s) => setSeg(s, b.dataset.all))));
