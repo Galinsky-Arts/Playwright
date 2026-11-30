@@ -90,6 +90,20 @@ if (process.env.BOOT_PROJECT) {
 
 // BOOT_RERUN='{"projectId":1,"step":"adapt","once":"some-token"}' re-runs a step once per token
 // (for operators without HTTP access to the app).
+// BOOT_PAUSE="1,2" pauses those productions at boot (for operators without HTTP access):
+// their queued work is dropped and nothing more is generated until Resume is pressed.
+if (process.env.BOOT_PAUSE) {
+  const { q: qp, log: lp } = await import('./db.js');
+  for (const id of String(process.env.BOOT_PAUSE).split(',').map(Number).filter(Boolean)) {
+    await qp(`UPDATE projects SET status='paused', updated_at=now() WHERE id=$1 AND status <> 'paused'`, [id]);
+    await qp(`UPDATE jobs SET status='done', updated_at=now() WHERE project_id=$1 AND status IN ('queued','running')`, [id]);
+    await qp(`UPDATE steps SET status='pending', message='Paused by request' WHERE project_id=$1 AND status IN ('queued','running')`, [id]);
+    await qp(`UPDATE clips SET status='pending' WHERE project_id=$1 AND status='generating'`, [id]);
+    await lp(id, 'Paused (stopped by request).', 'warn');
+    console.log(`BOOT_PAUSE: project ${id} paused`);
+  }
+}
+
 if (process.env.BOOT_RERUN) {
   for (const b of [].concat(JSON.parse(process.env.BOOT_RERUN))) {
   try {
