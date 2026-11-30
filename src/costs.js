@@ -35,7 +35,8 @@ export const PRICES = {
   // Stable Audio 2.5: 20 Stability credits ($0.20) per generation (estimate).
   mureka: { perInstrumental: num(env.PRICE_MUREKA_INSTRUMENTAL, 0.1) }, // estimate
   stability: { perGeneration: num(env.PRICE_STABLE_AUDIO, 0.2) },
-  elevenlabs: { ttsPer1kChars: num(env.PRICE_ELEVEN_TTS_PER_1K, 0.15), voiceDesign: 0.1 },
+  // Sound effects: 40 credits a second; about $0.007 a second on the Starter plan.
+  elevenlabs: { ttsPer1kChars: num(env.PRICE_ELEVEN_TTS_PER_1K, 0.15), voiceDesign: 0.1, sfxPerSecond: num(env.PRICE_ELEVEN_SFX_PER_SEC, 0.007) },
 };
 
 export async function record({ provider, operation, units = 0, unit = '', usd = 0, estimated = true, detail = {} }) {

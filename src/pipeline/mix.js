@@ -180,8 +180,8 @@ async function mixLayers(projectId, progress = () => {}) {
           // Only true ambience is ever looped (crossfaded into a loop by the generator's length);
           // a short effect or a music cue plays once, as made.
           const loopable = c.track === 'sfx' && c.kind === 'ambience' && c.params?.loop && c.params?.target_ms;
-          const trimTo = loopable ? c.params.target_ms : 0;
-          const [fi, fo] = post ? DEFAULT_FADES(c) : (trimTo ? [800, 1500] : [0, 0]);
+          const trimTo = loopable ? c.params.target_ms : (c.track === 'music' && c.params?.trim_ms < (c.duration_ms || 0) ? c.params.trim_ms : 0);
+          const [fi, fo] = post ? DEFAULT_FADES(c) : (trimTo ? [loopable ? 800 : 0, 1500] : [0, 0]);
           items.push({
             file, temp: true, start: c.start_ms, dur: await probeMs(file),
             gain: DEFAULT_GAIN(c) + (c.gain_db || 0), fadeIn: c.fade_in_ms || fi, fadeOut: c.fade_out_ms || fo,

@@ -41,7 +41,7 @@ export function defaultSettings(kind) {
     // First source that is set up: Stable Audio, then fal.ai.
     // Music: Mureka by default (Mozart AI once its API is connected); effects: Stable Audio.
     musicProvider: process.env.DEFAULT_MUSIC_PROVIDER || (process.env.MUREKA_API_KEY ? 'mureka_music' : 'fal_elevenlabs_music'),
-    sfxProvider: process.env.DEFAULT_SFX_PROVIDER || (process.env.STABILITY_API_KEY ? 'stability_audio' : 'fal_elevenlabs_sfx'),
+    sfxProvider: process.env.DEFAULT_SFX_PROVIDER || (process.env.ELEVENLABS_API_KEY ? 'elevenlabs_sfx' : process.env.STABILITY_API_KEY ? 'stability_audio' : 'fal_elevenlabs_sfx'),
     music: kind === 'radio_play',
     sfx: kind === 'radio_play',
     intensity: 'auto',
@@ -259,7 +259,8 @@ export function mergeSpeeches(cues) {
 }
 
 async function writeCues(project, rawCues) {
-  const cues = mergeSpeeches(rawCues);
+  // No music under dialogue unless the production asks for underscore.
+  const cues = mergeSpeeches(rawCues).filter((c) => !(c.type === 'music' && c.role === 'bed' && !project.settings?.musicBeds));
   const narrator = P.narratorName(project);
   await q('DELETE FROM clips WHERE project_id=$1', [project.id]);
   let scene = 0, sceneTitle = '', sceneSpace = '';

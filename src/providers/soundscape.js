@@ -51,7 +51,8 @@ export async function music(provider, { prompt, seconds }) {
   throw new Error(`unknown music provider ${provider}`);
 }
 
-export async function sfx(provider, { prompt, seconds }) {
+export async function sfx(provider, { prompt, seconds, loop }) {
+  if (provider === 'elevenlabs_sfx') return elevenSfx(prompt, seconds, loop);
   if (provider === 'commons') return librarySfx({ prompt, seconds });
   if (provider === 'stability_audio') return stableAudio(prompt, Math.max(1, seconds || 4), 'sfx');
   if (provider === 'fal_elevenlabs_sfx') {
@@ -260,3 +261,26 @@ async function murekaMusicOnce({ prompt, seconds }) {
   }
 }
 MUSIC_PROVIDERS.mureka_music = { label: 'Mureka (instrumental)', needs: 'MUREKA_API_KEY', maxSec: 300 };
+
+// ---------------------------------------------------------------------------
+// ElevenLabs sound effects (direct API). Made for short, specific sounds; ambience
+// is requested as a seamless loop so it can run under a whole scene.
+async function elevenSfx(prompt, seconds, loop) {
+  if (!process.env.ELEVENLABS_API_KEY) throw Object.assign(new Error('No ElevenLabs key is set (ELEVENLABS_API_KEY)'), { permanent: true });
+  const body = {
+    text: String(prompt).slice(0, 450),
+    duration_seconds: Math.max(0.5, Math.min(Number(seconds) || 4, 30)),
+    prompt_influence: 0.6,
+    model_id: process.env.ELEVENLABS_SFX_MODEL || 'eleven_text_to_sound_v2',
+    ...(loop ? { loop: true } : {}),
+  };
+  try {
+    const buf = await fetchBuffer('https://api.elevenlabs.io/v1/sound-generation?output_format=mp3_44100_128',
+      { method: 'POST', headers: { 'xi-api-key': process.env.ELEVENLABS_API_KEY, 'Content-Type': 'application/json', Accept: 'audio/mpeg' }, body: JSON.stringify(body) }, 'ElevenLabs sound effects');
+    return { buffer: buf, ext: 'mp3' };
+  } catch (e) {
+    if (/moderation|content|policy|flagged/i.test(e.message) && /\b(400|403|422)\b/.test(e.message)) e.moderated = true;
+    throw e;
+  }
+}
+SFX_PROVIDERS.elevenlabs_sfx = { label: 'ElevenLabs Sound Effects', needs: 'ELEVENLABS_API_KEY', maxSec: 30 };

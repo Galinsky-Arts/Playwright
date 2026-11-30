@@ -51,13 +51,18 @@ async function produce(clip, project) {
   }
   if (clip.track === 'sfx') {
     const seconds = clip.kind === 'ambience' ? Math.max(p.seconds || 15, 10) : p.seconds || 4;
-    const out = await gen.sfx(s.sfxProvider || 'fal_elevenlabs_sfx', { prompt: clip.text, seconds });
+    // Ambience runs under a scene, so it is made as a seamless loop; an effect is short.
+    const ambience = clip.kind === 'ambience';
+    const out = await gen.sfx(s.sfxProvider || 'fal_elevenlabs_sfx', { prompt: clip.text, seconds: ambience ? Math.min(seconds, 30) : Math.min(seconds, 8), loop: ambience });
     if (out.rewrittenPrompt) await log(project.id, `The sound generator's content filter refused "${clip.text.slice(0, 80)}"; made it from a reworded prompt: "${out.rewrittenPrompt.slice(0, 120)}"`, 'warn');
     return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/sfx`)), credit: out.credit };
   }
   if (clip.track === 'music') {
     const seconds = p.target_ms ? Math.ceil(p.target_ms / 1000) : p.seconds || (p.role === 'theme' ? 25 : p.role === 'sting' ? 4 : p.role === 'bed' ? 60 : 10);
-    const out = await gen.music(s.musicProvider || 'fal_elevenlabs_music', { prompt: clip.text, seconds });
+    // Every cue carries the production's period palette and the styles it must avoid.
+    const pal = project.research?.music || {};
+    const prompt = `${clip.text}. Instrumental, acoustic${pal.palette ? `, period instruments only: ${pal.palette}` : ', period instruments only'}. No synthesizers, electronic sounds, drum kit, pop, jazz or bossa nova${pal.avoid ? `; avoid ${pal.avoid}` : ''}.`;
+    const out = await gen.music(s.musicProvider || 'fal_elevenlabs_music', { prompt, seconds: p.role === 'bed' ? seconds : Math.min(seconds, p.role === 'theme' ? 20 : p.role === 'transition' ? 10 : 5) });
     if (out.rewrittenPrompt) await log(project.id, `The sound generator's content filter refused "${clip.text.slice(0, 80)}"; made it from a reworded prompt: "${out.rewrittenPrompt.slice(0, 120)}"`, 'warn');
     return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/music`)), credit: out.credit };
   }

@@ -41,10 +41,25 @@ export async function layout(projectId) {
       // A theme or transition ends any underscore that is still playing.
       if (p.role === 'theme' || p.role === 'transition') closeOpen(undefined, prevVoiceEnd);
       c.start_ms = cursor;
-      if (p.role === 'bed') { open.push(c); }
-      else if (p.role === 'sting') { c.start_ms = Math.max(0, cursor - gap); cursor = c.start_ms + Math.round(d * 0.7); }
-      else if (p.role === 'transition') cursor += Math.max(0, d - 600);
-      else cursor += Math.max(0, d - (c.seq === clips[clips.length - 1].seq ? 0 : 1800)); // theme: speech enters as it fades
+      // Music is brief: each cue is cut to its role's length (with a fade) however long
+      // the generator made it, and speech never waits long for it.
+      if (p.role === 'bed') {
+        if (!project?.settings?.musicBeds) { c.start_ms = null; continue; } // no underscore unless asked for
+        open.push(c);
+      } else if (p.role === 'sting') {
+        c.params = { ...p, trim_ms: Math.min(d, 4000) };
+        c.start_ms = Math.max(0, cursor - gap); cursor = c.start_ms + Math.round(Math.min(d, 4000) * 0.7);
+      } else if (p.role === 'transition') {
+        const len = Math.min(d, 8000);
+        c.params = { ...p, trim_ms: len };
+        cursor += Math.max(0, len - 600);
+      } else {
+        // Theme: the opening runs at most ~15 s and the narrator comes in over its last few seconds.
+        const last = c.seq === clips[clips.length - 1].seq;
+        const len = Math.min(d, last ? 20000 : 15000);
+        c.params = { ...p, trim_ms: len };
+        cursor += last ? len : Math.max(0, Math.min(len - 4000, 9000));
+      }
     } else if (c.track === 'sfx') {
       c.start_ms = cursor;
       if (c.kind === 'ambience') open.push(c);
@@ -56,6 +71,6 @@ export async function layout(projectId) {
   await q(`UPDATE clips AS c SET start_ms = u.start_ms, params = u.params
            FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::int[]) AS start_ms, unnest($3::jsonb[]) AS params) u
            WHERE c.id = u.id`,
-    [clips.map((c) => c.id), clips.map((c) => c.start_ms ?? 0), clips.map((c) => JSON.stringify(c.params || {}))]);
+    [clips.map((c) => c.id), clips.map((c) => c.start_ms ?? null), clips.map((c) => JSON.stringify(c.params || {}))]);
   return Math.max(...clips.map((c) => (c.start_ms ?? 0) + estimate(c)));
 }
