@@ -5,6 +5,39 @@ const app = document.getElementById('app');
 let pollTimer = null;
 const stopPoll = () => { clearInterval(pollTimer); pollTimer = null; };
 
+// ------------------------------------------------------------------ drafts
+// Text typed into any box is kept in this browser until it is saved, so a refresh, a
+// page redraw or leaving the page never loses it. A draft is dropped once the page
+// shows the same text from the server (it was saved), or when it is emptied.
+const DRAFT = 'pw-draft:';
+const draftable = (el) => el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && ['text', 'search', 'email', 'url', 'number', ''].includes(el.type)))
+  && (el.id || el.name) && !(location.hash || '').startsWith('#/studio') && !el.closest('[data-nodraft]');
+const draftKey = (el) => `${DRAFT}${(location.hash || '#/').split('?')[0]}:${el.id || el.name}`;
+const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* full or blocked */ } }, del: (k) => { try { localStorage.removeItem(k); } catch { /* blocked */ } } };
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!draftable(el) || el.dataset.restoring) return;
+  el.dataset.dirty = '1';
+  el.value ? store.set(draftKey(el), el.value) : store.del(draftKey(el));
+});
+function restoreDrafts(root = app) {
+  root.querySelectorAll('textarea, input').forEach((el) => {
+    if (!draftable(el)) return;
+    const v = store.get(draftKey(el));
+    if (v == null) return;
+    if (v === el.value) { store.del(draftKey(el)); return; } // the server already has it
+    el.value = v; el.dataset.dirty = '1'; el.classList.add('restored');
+    el.dataset.restoring = '1'; el.dispatchEvent(new Event('input', { bubbles: true })); delete el.dataset.restoring;
+  });
+}
+function clearDrafts(hash) {
+  const pre = `${DRAFT}${hash}:`;
+  try { Object.keys(localStorage).filter((k) => k.startsWith(pre)).forEach((k) => localStorage.removeItem(k)); } catch { /* blocked */ }
+}
+window.addEventListener('pw:saved', () => document.querySelectorAll('[data-dirty]').forEach((el) => { delete el.dataset.dirty; }));
+// Any page that draws itself restores its drafts right after.
+new MutationObserver(() => { clearTimeout(restoreDrafts.t); restoreDrafts.t = setTimeout(() => restoreDrafts(app), 30); }).observe(app, { childList: true, subtree: true });
+
 async function route() {
   stopPoll();
   window.__studioCleanup?.();
@@ -170,6 +203,7 @@ async function renderHome() {
       settings.researchSources = v('rsources').value;
       const methodIds = mode === 'write' ? chosen : [];
       const r = await api('/projects', { body: { kind, prompt: v('prompt').value, title: v('title').value, modes, settings, methodIds, sourceText: v('sourceText')?.value.trim() || undefined } });
+      clearDrafts('#/');
       if (r.ids?.length > 1) { toast(`${r.ids.length} productions started, one per method`); location.hash = '#/'; route(); } else location.hash = `#/project/${r.id}`;
     });
   };
@@ -186,7 +220,9 @@ async function renderProject(id) {
     const sig = JSON.stringify([d.steps, d.project.status, d.events[0]?.id, d.counts, d.renders.length, d.cast.map((c) => c.voice_id)]);
     if (sig === last) return; last = sig;
     const focus = document.activeElement;
-    if (focus && app.contains(focus) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(focus.tagName)) return; // don't wipe edits in progress
+    // Never redraw over edits in progress: while a box has focus or holds unsaved text,
+    // wait (and check again on the next poll).
+    if ((focus && app.contains(focus) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(focus.tagName)) || app.querySelector('[data-dirty]')) { last = ''; return; }
     draw(d);
   };
   const draw = (d) => {

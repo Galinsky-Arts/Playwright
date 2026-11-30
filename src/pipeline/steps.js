@@ -296,20 +296,35 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
   const speakers = await many(`SELECT params->>'character_name' AS name, count(*)::int AS n FROM clips
                                WHERE project_id=$1 AND track='voice' GROUP BY 1 ORDER BY 2 DESC`, [project.id]);
   const profiles = new Map((research.characters || []).map((c) => [c.name.toLowerCase(), c]));
-  // Cast the whole play at once so every voice is clearly different from the others
-  // (sex, age, register, timbre, pace, accent shading), then design each from that plan.
-  if (project.kind !== 'audiobook' && speakers.length > 1) {
+  // A character already in the bank keeps its voice (e.g. a second version of the same
+  // play reuses the first one's cast); only characters without a voice are designed.
+  const existing = new Map();
+  for (const x of speakers) {
+    const ch = await one(`SELECT c.*, v.description AS voice_description FROM characters c LEFT JOIN voices v ON v.id=c.voice_id
+                          WHERE lower(c.work)=lower($1) AND lower(c.name)=lower($2)`, [work, x.name || 'Narrator']);
+    if (ch) existing.set(String(x.name || 'Narrator').toLowerCase(), ch);
+  }
+  const needVoice = speakers.filter((x) => !existing.get(String(x.name || 'Narrator').toLowerCase())?.voice_id || s.recastVoices === true);
+  // Cast the new voices together, against the voices already cast, so every voice is
+  // unmistakably different, each with its own detailed accent.
+  if (project.kind !== 'audiobook' && needVoice.length) {
     await progress(0.01, 'Planning a cast of clearly different voices');
     const plan = await gen.structured({
-      system: 'You are the casting director of a radio drama company. A listener has only the voice to tell characters apart, so every voice must be unmistakably different from every other: vary sex where the text allows it, age, pitch register (bass, baritone, tenor, alto, soprano), timbre (gravelly, reedy, velvety, nasal, breathy, bright), pace and rhythm, and shading of the shared period accent. Never give two characters the same register and timbre.',
-      prompt: `Work: "${work}". Period and accent shared by the cast: ${research.era_accent || 'as the work requires'}.\nCharacters (with how often they speak):\n${speakers.map((x) => { const pr = profiles.get(String(x.name || '').toLowerCase()) || {}; return `- ${x.name} (${x.n} speeches): ${[pr.description, pr.gender, pr.age, pr.voice_brief, pr.real_voice].filter(Boolean).join('; ')}`; }).join('\n')}\n\nFor each character write a voice brief (2–3 sentences) for a voice designer: sex, age, register, timbre, pace, and the accent shading, chosen so that no two characters could be confused.`,
-      schema: { type: 'object', properties: { voices: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, voice_brief: { type: 'string' } }, required: ['name', 'voice_brief'] } } }, required: ['voices'] },
-      operation: 'cast_plan',
-      fake: () => ({ voices: speakers.map((x, k) => ({ name: x.name, voice_brief: `Test voice ${k}` })) }),
+      system: 'You are the casting director and dialect coach of a radio drama company. A listener has only the voice to tell characters apart, so every voice must be unmistakably different from every other: sex where the text allows it, age, pitch register (bass, baritone, tenor, alto, soprano), timbre (gravelly, reedy, velvety, nasal, breathy, bright), pace and rhythm, and above all accent. Accents are researched and specific to each person: where they were born and raised, their class, schooling, travels and politics, and how those shaped their speech in their own time. Never fall back on a modern General American or a generic "posh British" sound unless that is truly right for the person.',
+      prompt: `Work: "${work}". Period and place: ${research.period || ''}. What research says about the speech of the period: ${research.era_accent || 'as the work requires'}.\n` +
+        `Characters who need a voice now:\n${needVoice.map((x) => { const pr = profiles.get(String(x.name || '').toLowerCase()) || {}; return `- ${x.name} (${x.n} speeches): ${[pr.description, pr.gender, pr.age, pr.represents && `represents ${pr.represents}`, pr.real_voice && `real voice: ${pr.real_voice}`, pr.voice_brief].filter(Boolean).join('; ')}`; }).join('\n')}\n` +
+        `${existing.size ? `Voices already cast in this play (stay clearly different from these):\n${[...existing.values()].filter((c) => c.voice_id).map((c) => `- ${c.name}: ${(c.voice_brief || c.voice_description || '').slice(0, 300)}`).join('\n')}\n` : ''}` +
+        `For each character who needs a voice give:\n` +
+        `- voice_brief: 3–4 sentences for a voice designer: sex, age, register, timbre, pace, rhythm, and how the voice carries emotion.\n` +
+        `- accent_detail: 120–200 words, the precise accent of this person in this period: region and community, class and schooling, rhoticity, the quality of key vowels (for example the vowels in "bath", "lot", "thought", "face", "goat"), consonants, intonation and rhythm, characteristic idioms of pronunciation, and any personal quirks. Say what it should NOT sound like (for example "not modern American, not modern Received Pronunciation"). Make it distinct from every other character's.\n` +
+        `- accent_tag: the same accent in at most 12 words, to repeat with every line (for example "1770s Boston merchant-class English, rhotic, clipped, no modern American vowels").`,
+      schema: { type: 'object', properties: { voices: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, voice_brief: { type: 'string' }, accent_detail: { type: 'string' }, accent_tag: { type: 'string' } }, required: ['name', 'voice_brief', 'accent_detail', 'accent_tag'] } } }, required: ['voices'] },
+      operation: 'cast_plan', maxTokens: 32000,
+      fake: () => ({ voices: needVoice.map((x, k) => ({ name: x.name, voice_brief: `Test voice ${k}`, accent_detail: 'Test accent', accent_tag: 'test accent' })) }),
     }).catch((e) => { log(`Casting plan skipped: ${e.message}`); return { voices: [] }; });
     for (const v of plan.voices || []) {
       const key = String(v.name).toLowerCase();
-      profiles.set(key, { ...(profiles.get(key) || { name: v.name }), voice_brief: v.voice_brief });
+      profiles.set(key, { ...(profiles.get(key) || { name: v.name }), voice_brief: `${v.voice_brief}\nAccent: ${v.accent_detail}`, accent_tag: v.accent_tag });
     }
   }
   let reused = 0, designed = 0;
@@ -325,20 +340,30 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     }
     await q('INSERT INTO project_cast (project_id, character_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [project.id, ch.id]);
     await q(`UPDATE clips SET character_id=$3 WHERE project_id=$1 AND params->>'character_name' = $2`, [project.id, speakers[i].name, ch.id]);
-    // Reuse the bank's voice unless research now describes this character differently
-    // (a voice you pinned with "locked" in its performance settings is always kept).
-    const newBrief = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || '';
-    const briefChanged = newBrief && newBrief !== ch.voice_brief && !ch.performance?.locked;
-    if (briefChanged) await q('UPDATE characters SET voice_brief=$2, description=COALESCE(NULLIF($3, \'\'), description), updated_at=now() WHERE id=$1', [ch.id, newBrief, prof.description || '']);
-    // ...and only if it comes from the voice provider this production uses.
-    const bankVoice = ch.voice_id ? await one('SELECT provider FROM voices WHERE id=$1', [ch.voice_id]) : null;
-    const sameProvider = bankVoice?.provider === s.voiceProvider || ch.performance?.locked;
-    if (ch.voice_id && s.reuseBankVoices !== false && !briefChanged && sameProvider) { reused++; continue; }
-    if (ch.voice_id && !sameProvider) await log(`${name}: the saved voice is from ${bankVoice?.provider}; this production uses ${s.voiceProvider}, so casting a new one.`);
-    if (ch.voice_id && briefChanged) await log(`${name}: research describes this voice differently now, so designing a new one.`);
-    const brief = P.voiceDesignBrief({ name, work, prof: { ...prof, voice_brief: newBrief || ch.voice_brief }, intensity: s.intensity, isNarrator, research, kind: project.kind });
+    // A character in the bank keeps its voice: one voice per character, never a new one
+    // each time (unless this production asks to recast with settings.recastVoices).
+    if (ch.voice_id && s.recastVoices !== true) { reused++; continue; }
+    const newBrief = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || ch.voice_brief || '';
+    await q(`UPDATE characters SET voice_brief=$2, description=COALESCE(NULLIF($3, ''), description),
+               performance = COALESCE(performance, '{}'::jsonb) || jsonb_build_object('accent_tag', $4::text), updated_at=now() WHERE id=$1`,
+      [ch.id, newBrief, prof.description || '', prof.accent_tag || ch.performance?.accent_tag || '']);
+    const brief = P.voiceDesignBrief({ name, work, prof: { ...prof, voice_brief: newBrief }, intensity: s.intensity, isNarrator, research, kind: project.kind });
+    // About three minutes of reference speech, written for this character, so the
+    // provider learns the voice and accent thoroughly.
+    await progress(i / speakers.length, `Writing a three-minute reference reading for ${name}`);
+    const ref = await gen.structured({
+      system: 'You write reference readings for voice actors: passages that let a voice and its accent be heard fully.',
+      prompt: `Write a passage of 430–470 words (about three minutes read aloud) for ${name} in "${work}" to read in their own voice.
+Who they are: ${prof.description || ''}
+Their voice and accent: ${newBrief}
+` +
+        `It should be in their own idiom and period, use plenty of words that show off the accent's key sounds, and move through a natural range (calm explanation, a story, a question, warmth, firmness, one moment of strong feeling) without shouting. Plain prose for speaking; no stage directions, no brackets, no headings.`,
+      schema: { type: 'object', properties: { passage: { type: 'string' } }, required: ['passage'] },
+      operation: 'voice_reference_text', maxTokens: 8000,
+      fake: () => ({ passage: P.previewLine(name, research, project) }),
+    }).catch(() => ({ passage: P.previewLine(name, research, project) }));
     try {
-      const d = await designWithFallbacks(s.voiceProvider, { name, work, brief, prof, isNarrator, previewText: P.previewLine(name, research, project), log });
+      const d = await designWithFallbacks(s.voiceProvider, { name, work, brief, prof, isNarrator, previewText: ref.passage, log });
       const { save: saveBlob } = await import('../storage.js');
       const sample = d.sample ? await saveBlob('voices', d.sampleExt || 'mp3', d.sample) : null;
       const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, gender, age, sample_path, origin, tags)

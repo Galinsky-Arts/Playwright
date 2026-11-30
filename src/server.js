@@ -104,6 +104,27 @@ if (process.env.BOOT_PAUSE) {
   }
 }
 
+// BOOT_PURGE_VOICES_KEEP="2" deletes every voice in the library except those cast in
+// the listed productions: from the voice provider (Fish models) and from the database.
+// Characters keep their entries in the bank and get a new voice when next cast.
+if (process.env.BOOT_PURGE_VOICES_KEEP) {
+  const { q: q3, many: m3 } = await import('./db.js');
+  const { deleteProviderVoice } = await import('./providers/voices.js');
+  const keepProjects = String(process.env.BOOT_PURGE_VOICES_KEEP).split(',').map(Number).filter(Boolean);
+  const keep = new Set((await m3(`SELECT DISTINCT c.voice_id FROM project_cast pc JOIN characters c ON c.id = pc.character_id
+                                  WHERE pc.project_id = ANY($1) AND c.voice_id IS NOT NULL`, [keepProjects])).map((r) => String(r.voice_id)));
+  const all = await m3('SELECT id, name, provider, provider_voice_id FROM voices ORDER BY id');
+  let removed = 0, providerFailed = 0;
+  for (const v of all) {
+    if (keep.has(String(v.id))) continue;
+    try { await deleteProviderVoice(v.provider, v.provider_voice_id); } catch (e) { providerFailed++; console.log(`purge: could not delete ${v.provider} voice for "${v.name}": ${e.message.slice(0, 160)}`); }
+    await q3('UPDATE characters SET voice_id=NULL, updated_at=now() WHERE voice_id=$1', [v.id]);
+    await q3('DELETE FROM voices WHERE id=$1', [v.id]);
+    removed++;
+  }
+  console.log(`BOOT_PURGE_VOICES_KEEP: kept ${keep.size} voice(s) of production(s) ${keepProjects.join(', ')}; removed ${removed} of ${all.length}${providerFailed ? ` (${providerFailed} could not be removed at the provider)` : ''}`);
+}
+
 if (process.env.BOOT_RERUN) {
   for (const b of [].concat(JSON.parse(process.env.BOOT_RERUN))) {
   try {

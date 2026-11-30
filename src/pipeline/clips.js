@@ -46,7 +46,7 @@ async function produce(clip, project) {
       speed: p.speed ?? ch?.performance?.speed ?? INTENSITY_SPEED[s.intensity] ?? 1,
       pitch: p.pitch ?? ch?.performance?.pitch,
     };
-    const out = await gen.speak(voice, { text, direction: clip.direction, emotion: clip.emotion, params: { ...params, nonverbal: p.nonverbal } });
+    const out = await gen.speak(voice, { text, direction: clip.direction, emotion: clip.emotion, params: { ...params, nonverbal: p.nonverbal, accent_tag: ch?.performance?.accent_tag } });
     return ingest(out.buffer, out.ext, `projects/${project.id}/voice`, { speech: true });
   }
   if (clip.track === 'sfx') {

@@ -7,6 +7,8 @@ export async function api(path, opts = {}) {
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : await r.text();
   if (!r.ok) throw new Error(data?.error || `Request failed (${r.status})`);
+  // Something was saved: pages may redraw now (drafts still restore anything unsaved).
+  if (init.method !== 'GET') window.dispatchEvent(new CustomEvent('pw:saved', { detail: { path } }));
   return data;
 }
 

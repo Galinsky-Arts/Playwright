@@ -53,19 +53,7 @@ export async function design(provider, { name, description, previewText = PREVIE
     const sample = await speak({ provider, provider_voice_id: voiceId }, { text: previewText });
     return { providerVoiceId: voiceId, sample: sample.buffer, sampleExt: sample.ext };
   }
-  if (provider === 'fish') {
-    const j = await fetchJson('https://api.fish.audio/v1/voice-design', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${config.fishKey}`, 'Content-Type': 'application/json', model: 'voice-design-1' },
-      body: JSON.stringify({ instruction: description.slice(0, 2000), reference_text: previewText, n: 1 }),
-    }, 'Fish voice design');
-    const cand = (j.candidates || j.results || j.data || [])[0] || j;
-    const b64 = cand.audio || cand.audio_base64 || cand.wav;
-    if (!b64) throw new Error('Fish voice design returned no audio');
-    const wav = Buffer.from(b64, 'base64');
-    const id = await fishCreateModel(name, description, [{ buffer: wav, filename: 'design.wav' }], previewText);
-    return { providerVoiceId: id, sample: wav, sampleExt: 'wav' };
-  }
+  if (provider === 'fish') return fishDesignLong(name, description, previewText);
   if (provider === 'elevenlabs') {
     const h = { 'xi-api-key': config.elevenKey, 'Content-Type': 'application/json' };
     const d = await fetchJson('https://api.elevenlabs.io/v1/text-to-voice/design', {
@@ -105,6 +93,75 @@ export async function clone(provider, { name, description, files }) {
     return voiceId;
   }
   throw new Error(`${provider} cloning is not supported here; use Fish Audio or MiniMax`);
+}
+
+// A Fish voice is cloned from its reference recording, and a few seconds of audio is
+// too little for the model to hold on to: lines then drift in timbre and accent. So
+// each voice is built from a long reference (about three minutes) read in the
+// character's own voice and accent.
+async function fishDesignOnce(description, text) {
+  const j = await fetchJson('https://api.fish.audio/v1/voice-design', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${config.fishKey}`, 'Content-Type': 'application/json', model: 'voice-design-1' },
+    body: JSON.stringify({ instruction: description.slice(0, 2000), reference_text: text, n: 1 }),
+  }, 'Fish voice design');
+  const cand = (j.candidates || j.results || j.data || [])[0] || j;
+  const b64 = cand.audio || cand.audio_base64 || cand.wav;
+  if (!b64) throw new Error('Fish voice design returned no audio');
+  return Buffer.from(b64, 'base64');
+}
+const splitPassage = (text, max = 600) => {
+  const out = []; let cur = '';
+  for (const sentence of String(text).match(/[^.!?;]+[.!?;]+["')\]]*\s*|[^.!?;]+$/g) || [text]) {
+    if ((cur + sentence).length > max && cur) { out.push(cur.trim()); cur = ''; }
+    cur += sentence;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+};
+async function fishDesignLong(name, description, passage) {
+  // First try: the whole passage in one design request, so the whole reference is one voice.
+  try {
+    const wav = await fishDesignOnce(description, passage);
+    const id = await fishCreateModel(name, description, [{ buffer: wav, filename: 'reference.wav' }], passage);
+    return { providerVoiceId: id, sample: wav, sampleExt: 'wav' };
+  } catch (e) {
+    if (!/\b(400|413|422)\b|too long|length|exceed/i.test(e.message)) throw e;
+  }
+  // The design request is limited in length: design the voice on the opening, then
+  // have that voice read the rest at low variation, and build the final voice from
+  // the whole recording.
+  const parts = splitPassage(passage);
+  const first = await fishDesignOnce(description, parts[0]);
+  const seedId = await fishCreateModel(`${name} (seed)`, description, [{ buffer: first, filename: 'seed.wav' }], parts[0]);
+  const { run } = await import('../audio.js');
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'voice-'));
+  try {
+    const files = [path.join(dir, 'p0.wav')];
+    await fs.promises.writeFile(files[0], first);
+    for (const [k, t] of parts.slice(1).entries()) {
+      const r = await speak({ provider: 'fish', provider_voice_id: seedId, settings: { temperature: 0.4, top_p: 0.5 } }, { text: t });
+      const f = path.join(dir, `p${k + 1}.${r.ext}`); await fs.promises.writeFile(f, r.buffer); files.push(f);
+    }
+    const list = path.join(dir, 'list.txt');
+    const out = path.join(dir, 'reference.wav');
+    const inputs = files.flatMap((f) => ['-i', f]);
+    await run('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', `${files.map((_, i) => `[${i}:a]aformat=sample_rates=44100:channel_layouts=mono[a${i}]`).join(';')};${files.map((_, i) => `[a${i}]`).join('')}concat=n=${files.length}:v=0:a=1[o]`, '-map', '[o]', out]);
+    const wav = await fs.promises.readFile(out);
+    const id = await fishCreateModel(name, description, [{ buffer: wav, filename: 'reference.wav' }], passage);
+    await fetchJson(`https://api.fish.audio/model/${seedId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${config.fishKey}` } }, 'Fish delete seed').catch(() => {});
+    void list;
+    return { providerVoiceId: id, sample: wav, sampleExt: 'wav' };
+  } finally {
+    fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export async function deleteProviderVoice(provider, providerVoiceId) {
+  if (provider === 'fish' && providerVoiceId) {
+    await fetchJson(`https://api.fish.audio/model/${providerVoiceId}`, { method: 'DELETE', headers: { Authorization: `Bearer ${config.fishKey}` } }, 'Fish delete model');
+  }
 }
 
 async function fishCreateModel(name, description, files, text) {
@@ -173,7 +230,10 @@ export const speechModel = (provider) => (provider === 'fish' ? fishModels()[0] 
 // The exact text a provider is sent (direction as a bracket cue where supported).
 export function textSentTo(voice, line) {
   if (voice.provider === 'minimax') return line.params?.nonverbal ? `(${line.params.nonverbal}) ${line.text}` : line.text;
-  return line.direction ? `[${line.direction}] ${line.text}` : line.text;
+  // The character's accent goes into every line's direction, so no line slips into another accent.
+  const accent = voice.settings?.accent_tag || line.params?.accent_tag;
+  const dir = [line.direction, accent].filter(Boolean).join('; ');
+  return dir ? `[${dir}] ${line.text}` : line.text;
 }
 // voice: { provider, provider_voice_id, settings }
 // line: { text, direction, emotion, params: { speed, pitch, volume } }
@@ -208,7 +268,9 @@ export async function speak(voice, line) {
         const buf = await fishCall(() => fetchBuffer('https://api.fish.audio/v1/tts', {
           method: 'POST',
           headers: { Authorization: `Bearer ${config.fishKey}`, 'Content-Type': 'application/json', model },
-          body: JSON.stringify({ text: tagged, reference_id: voice.provider_voice_id, format: 'mp3', mp3_bitrate: 192, prosody: { speed: clamp(s.speed ?? 1, 0.5, 2) } }),
+          // Lower variation than Fish's default (0.7) keeps every line in the same voice.
+          body: JSON.stringify({ text: tagged, reference_id: voice.provider_voice_id, format: 'mp3', mp3_bitrate: 192, prosody: { speed: clamp(s.speed ?? 1, 0.5, 2) },
+            temperature: clamp(s.temperature ?? Number(process.env.FISH_TEMPERATURE || 0.5), 0.1, 1), top_p: clamp(s.top_p ?? Number(process.env.FISH_TOP_P || 0.6), 0.1, 1) }),
         }, `Fish TTS (${model})`));
         workingFishModel = model;
         return { buffer: buf, ext: 'mp3', model };

@@ -234,7 +234,8 @@ export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, rese
   const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.'
     : authorNarrator ? `${name} in person, the author, introducing and guiding the listener through their own work: a real person of their time and place, intelligent, poised and warm, with an expert actor's command of the words.`
     : isNarrator ? 'A classic radio-drama narrator: resonant, authoritative, crisp diction.' : `Performance: ${prof.dramatic_voice || intensityNote(intensity)}`;
-  return `${era}${real}${base.trim()} ${style} Character: ${name} in "${work}". Dry, clean studio recording with no reverb or background noise.`.slice(0, 1900);
+  // The character's own voice and accent come first, so the limit never cuts them.
+  return `Character: ${name} in "${work}". ${base.trim()} ${style} ${real}${base.includes('Accent:') ? '' : era}Dry, clean studio recording with no reverb or background noise.`.slice(0, 1990);
 }
 
 export function previewLine(name, research, p) {
