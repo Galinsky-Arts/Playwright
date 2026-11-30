@@ -80,7 +80,32 @@ async function renderLayer(items, out, tmp, onBatch) {
 // The result is a temporary file, deleted once its batch is rendered.
 const MICRO_FADE_IN = 0.012, MICRO_FADE_OUT = 0.03;
 
-async function processClip(c, file, tmpDir) {
+// Each speaking character gets a fixed place left or right of centre so voices are
+// easier to tell apart; narration stays in the middle. -1 is hard left, 1 hard right.
+const PAN_SLOTS = [-0.35, 0.35, -0.6, 0.6, -0.15, 0.15, -0.5, 0.5, -0.25, 0.25, -0.7, 0.7];
+async function characterPans(projectId) {
+  const rows = await many(`SELECT character_id, min(seq) AS first, bool_or(kind = 'narration') AS narr
+                           FROM clips WHERE project_id=$1 AND track='voice' AND character_id IS NOT NULL
+                           GROUP BY character_id ORDER BY min(seq)`, [projectId]);
+  const pans = new Map(); let k = 0;
+  for (const r of rows) pans.set(String(r.character_id), r.narr ? 0 : PAN_SLOTS[k++ % PAN_SLOTS.length]);
+  return pans;
+}
+const panFilter = (p) => {
+  if (!p) return '';
+  const l = p <= 0 ? 1 : 1 - p, r = p >= 0 ? 1 : 1 + p;
+  return `,pan=stereo|c0=${l.toFixed(3)}*c0|c1=${r.toFixed(3)}*c1`;
+};
+
+// Without post-processing a clip goes into the mix exactly as generated: only made
+// stereo, placed left or right, and turned down 3 dB so summed clips do not clip.
+async function rawClip(c, file, tmpDir, pan) {
+  const out = path.join(tmpDir, `c${c.id}-${Math.random().toString(36).slice(2, 8)}.flac`);
+  await run('ffmpeg', ['-y', '-v', 'error', '-i', file, '-af', `aformat=sample_rates=44100:channel_layouts=stereo${panFilter(pan)},volume=-3dB`, ...FMT, out]);
+  return out;
+}
+
+async function processClip(c, file, tmpDir, pan = 0) {
   const voice = c.track === 'voice';
   const space = c.params?.space_override || c.params?.space || (voice ? DEFAULT_SPACE : 'dry');
   const inRoom = voice || (c.track === 'sfx' && c.kind !== 'ambience');
@@ -90,7 +115,7 @@ async function processClip(c, file, tmpDir) {
   const level = voice
     ? 'highpass=f=70,acompressor=threshold=-22dB:ratio=2.5:attack=8:release=150:makeup=2,loudnorm=I=-20:TP=-3:LRA=11,aresample=44100,'
     : '';
-  const pre = `${level}${fades}`;
+  const pre = `${level}${fades}${panFilter(pan).replace(/^,/, ',aformat=channel_layouts=stereo,')}`;
   if (inRoom && space !== 'dry') {
     const g = roomGraph(space, { wetScale: voice ? 1 : 0.6 });
     const ir = g.needsIR ? await impulseFor(space) : null;
@@ -124,6 +149,9 @@ export const mixProject = (projectId, progress = () => {}) => exclusive(() => mi
 async function mixLayers(projectId, progress = () => {}) {
   const clips = await many(`SELECT * FROM clips WHERE project_id=$1 AND status='ready' AND audio_path IS NOT NULL AND start_ms IS NOT NULL ORDER BY start_ms`, [projectId]);
   if (!clips.some((c) => c.track === 'voice')) throw new Error('There is no recorded speech to mix yet.');
+  // Post-processing (leveling, rooms, fades, ducking, mastering) is off unless the production turns it on.
+  const post = (await one('SELECT settings FROM projects WHERE id=$1', [projectId]))?.settings?.postProcessing === true;
+  const pans = await characterPans(projectId);
   // Only one project's layers are kept on disk at a time.
   await fs.promises.rm(path.join(config.dataDir, 'premix'), { recursive: true, force: true }).catch(() => {});
   await fs.promises.rm(path.join(config.dataDir, 'fx'), { recursive: true, force: true }).catch(() => {});
@@ -144,16 +172,20 @@ async function mixLayers(projectId, progress = () => {}) {
         const slice = mine.slice(i, i + BATCH);
         const items = [];
         for (const c of slice) {
-          if (done % 10 === 0) await progress(0.02 + ti * span + (i / Math.max(1, mine.length)) * span, `${track === 'voice' ? 'Voices' : track === 'sfx' ? 'Effects' : 'Music'}: leveling clips and placing them in their rooms (${done} of ${clips.length})`);
+          if (done % 10 === 0) await progress(0.02 + ti * span + (i / Math.max(1, mine.length)) * span, `${track === 'voice' ? 'Voices' : track === 'sfx' ? 'Effects' : 'Music'}: ${post ? 'leveling clips and placing them in their rooms' : 'placing clips'} (${done} of ${clips.length})`);
           done++;
-          const [fi, fo] = DEFAULT_FADES(c);
-          const file = await processClip(c, await ensureLocal(c.audio_path), tmp);
+          const pan = c.track === 'voice' ? (pans.get(String(c.character_id)) || 0) : 0;
+          const src = await ensureLocal(c.audio_path);
+          const file = post ? await processClip(c, src, tmp, pan) : await rawClip(c, src, tmp, pan);
+          // Only true ambience is ever looped (crossfaded into a loop by the generator's length);
+          // a short effect or a music cue plays once, as made.
+          const loopable = c.track === 'sfx' && c.kind === 'ambience' && c.params?.loop && c.params?.target_ms;
+          const trimTo = loopable ? c.params.target_ms : 0;
+          const [fi, fo] = post ? DEFAULT_FADES(c) : (trimTo ? [800, 1500] : [0, 0]);
           items.push({
             file, temp: true, start: c.start_ms, dur: await probeMs(file),
             gain: DEFAULT_GAIN(c) + (c.gain_db || 0), fadeIn: c.fade_in_ms || fi, fadeOut: c.fade_out_ms || fo,
-            // Beds and ambience are fitted to their scene: trimmed, or looped if too short.
-            trimTo: c.params?.loop && c.params?.target_ms ? c.params.target_ms : 0,
-            loop: !!(c.params?.loop && c.params?.target_ms > (c.duration_ms || 0) + 500),
+            trimTo, loop: !!(loopable && c.params.target_ms > (c.duration_ms || 0) + 500),
           });
         }
         const off = Math.min(...items.map((x) => x.start));
@@ -165,7 +197,7 @@ async function mixLayers(projectId, progress = () => {}) {
       if (has[track]) fs.renameSync(`${f[track]}.tmp.flac`, f[track]);
     }
     const durationMs = Math.max(...await Promise.all(tracks.filter((t) => has[t]).map((t) => probeMs(f[t]))));
-    fs.writeFileSync(path.join(dir, 'layers.json'), JSON.stringify({ has, durationMs, at: new Date().toISOString() }));
+    fs.writeFileSync(path.join(dir, 'layers.json'), JSON.stringify({ has, durationMs, post, at: new Date().toISOString() }));
     return { durationMs, path: dir };
   } finally {
     fs.promises.rm(tmp, { recursive: true, force: true }).catch(() => {});
@@ -176,19 +208,19 @@ async function mixLayers(projectId, progress = () => {}) {
 // ducked under speech.
 function sumGraph(projectId) {
   const f = layerFiles(projectId);
-  const { has, durationMs } = JSON.parse(fs.readFileSync(path.join(layerDir(projectId), 'layers.json'), 'utf8'));
+  const { has, durationMs, post } = JSON.parse(fs.readFileSync(path.join(layerDir(projectId), 'layers.json'), 'utf8'));
   const inputs = ['-i', f.voice]; let chain;
   if (has.sfx) inputs.push('-i', f.sfx);
   if (has.music) inputs.push('-i', f.music);
   const mi = has.sfx ? 2 : 1;
-  if (has.music) {
+  if (has.music && post) {
     // The sidechain copy of the voice is padded to the full length, or the ducker
     // would stop (and cut the closing music) at the last spoken line.
     chain = `[0:a]asplit=2[v1][v2];[v1]apad=whole_dur=${((durationMs || 0) / 1000 + 1).toFixed(3)}[vp];[${mi}:a][vp]sidechaincompress=threshold=0.01:ratio=8:attack=15:release=450:makeup=1[m];` +
       `[v2]${has.sfx ? '[1:a]' : ''}[m]amix=inputs=${has.sfx ? 3 : 2}:duration=longest:normalize=0[final]`;
-  } else if (has.sfx) chain = '[0:a][1:a]amix=inputs=2:duration=longest:normalize=0[final]';
+  } else if (has.sfx || has.music) chain = `[0:a]${has.sfx ? '[1:a]' : ''}${has.music ? `[${mi}:a]` : ''}amix=inputs=${1 + !!has.sfx + !!has.music}:duration=longest:normalize=0[final]`;
   else chain = '[0:a]anull[final]';
-  return { inputs, chain };
+  return { inputs, chain, post };
 }
 const layersReady = (projectId) => fs.existsSync(path.join(layerDir(projectId), 'layers.json'));
 
@@ -207,7 +239,14 @@ async function masterLayers(projectId, progress = () => {}) {
     await progress(0.02, 'Mix layers not on this server any more; mixing again first');
     await mixLayers(projectId, (f, m) => progress(0.02 + f * 0.5, m));
   }
-  const { inputs, chain } = sumGraph(projectId);
+  const { inputs, chain, post } = sumGraph(projectId);
+  if (!post) {
+    // No mastering: the summed tracks are only encoded to MP3.
+    await progress(0.6, 'Encoding the mix (no mastering)');
+    const out = newPath(`projects/${projectId}/renders`, 'mp3');
+    await run('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', chain, '-map', '[final]', '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', '192k', abs(out)]);
+    return saveRender(projectId, out, progress, null);
+  }
   await progress(0.55, 'Mastering: measuring loudness');
   const measure = await runStderr(['-hide_banner', ...inputs, '-filter_complex', `${chain};[final]${MASTER_CHAIN},loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[o]`, '-map', '[o]', '-f', 'null', '-']);
   const m = JSON.parse(measure.slice(measure.lastIndexOf('{'), measure.lastIndexOf('}') + 1));
@@ -215,6 +254,10 @@ async function masterLayers(projectId, progress = () => {}) {
   const out = newPath(`projects/${projectId}/renders`, 'mp3');
   const ln = `loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true`;
   await run('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', `${chain};[final]${MASTER_CHAIN},${ln},aresample=44100[o]`, '-map', '[o]', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '192k', abs(out)]);
+  return saveRender(projectId, out, progress, Number(m.input_i));
+}
+
+async function saveRender(projectId, out, progress, measuredLufs) {
   await progress(0.95, 'Saving');
   await persist(out);
   const durationMs = await probeMs(abs(out));
@@ -223,7 +266,7 @@ async function masterLayers(projectId, progress = () => {}) {
   // Keep only the two newest renders in the database (free storage is small).
   const old = await many('SELECT id, path FROM renders WHERE project_id=$1 ORDER BY id DESC OFFSET 2', [projectId]);
   for (const o of old) { await q('DELETE FROM blobs WHERE key=$1', [o.path]); await q('DELETE FROM renders WHERE id=$1', [o.id]); }
-  return { ...r, durationMs, bytes, measuredLufs: Number(m.input_i) };
+  return { ...r, durationMs, bytes, measuredLufs, mastered: measuredLufs != null };
 }
 
 function runStderr(args) {

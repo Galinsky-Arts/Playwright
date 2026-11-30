@@ -345,6 +345,7 @@ STEP_DEFS.mix.run = async ({ project, progress }) => {
 
 STEP_DEFS.master.run = async ({ project, progress }) => {
   const r = await masterProject(project.id, (f, m) => progress(f, m));
+  if (!r.mastered) return { message: `Encoded ${fmt(r.durationMs)} without mastering (${(r.bytes / 1e6).toFixed(1)} MB); post-processing is off for this production` };
   return { message: `Mastered ${fmt(r.durationMs)} at -16 LUFS (${(r.bytes / 1e6).toFixed(1)} MB; the mix measured ${r.measuredLufs.toFixed(1)} LUFS before)` };
 };
 
