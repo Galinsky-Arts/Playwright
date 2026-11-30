@@ -45,6 +45,7 @@ async function renderHome() {
   let kind = localStorage.getItem('pw.kind') || 'radio_play';
   let mode = localStorage.getItem('pw.mode') || 'adapt';
   let suggestions = null; // method recommendations for the current request
+  let chosen = []; // method ids picked for a written work (none = the house method)
   const methods = await api('/methods').catch(() => []);
   const draw = () => {
     const order = (mode === 'write' ? m.stepOrderWrite : m.stepOrder)[kind], d = m.defaults[kind];
@@ -61,11 +62,13 @@ async function renderHome() {
       <textarea id="prompt" class="prompt" placeholder="${mode === 'write' ? 'e.g. A radio play about Mercy Otis Warren writing The Group by candlelight while British soldiers patrol Plymouth, 1775. Furious, funny, defiant.' : kind === 'radio_play'
         ? 'e.g. Make Mercy Otis Warren\'s \'The Group\' into a radio play. Replace N---- with Lord North. Make it super dramatic.'
         : 'e.g. Make an audiobook of Pride and Prejudice with a warm, witty English narrator.'}"></textarea>
-      ${mode === 'write' ? `<div class="card" style="background:var(--panel2);margin-top:12px">
-        <div class="row"><h3 class="grow" style="margin:0">Whose method?</h3><button id="suggest" class="sm">Suggest methods for this</button></div>
-        <p class="small muted" style="margin:6px 0">Pick one or more. Each method you tick becomes its own production from the same request, so you can compare them.${ready.length ? '' : ' The <a href="#/methods">Method Archive</a> has no methods yet, so this will use the house method.'}</p>
-        ${suggestions ? (suggestions.recommendations.length ? `<div class="small" style="margin-bottom:8px"><b>Recommended</b>${suggestions.recommendations.map((r) => `<label style="display:block;margin:6px 0;color:var(--text)"><input type="checkbox" data-method="${r.method_id}" checked> <b>${esc(r.playwright)}</b>${r.title ? ` — ${esc(r.title)}` : ''}<br><span class="muted">${esc(r.why)}</span></label>`).join('')}</div>` : `<p class="small muted">${esc(suggestions.note || 'No recommendation.')}</p>`) : ''}
-        ${ready.length ? `<details ${suggestions ? '' : 'open'}><summary>All methods (${ready.length})</summary>${ready.filter((x) => !suggestions?.recommendations.some((r) => r.method_id === Number(x.id))).map((x) => `<label style="display:block;margin:4px 0;color:var(--text)" class="small"><input type="checkbox" data-method="${x.id}"> <b>${esc(x.playwright)}</b>${x.title ? ` — ${esc(x.title)}` : ''} <span class="muted">${esc((x.summary || '').slice(0, 140))}</span></label>`).join('')}</details>` : ''}
+      ${mode === 'write' ? `<div class="method-row">
+        <label class="inline">Method</label>
+        ${chosen.length ? chosen.map((mid) => { const x = ready.find((r) => Number(r.id) === mid); const why = suggestions?.recommendations.find((r) => r.method_id === mid)?.why; return x ? `<span class="chip" title="${esc(why || x.summary || '')}">${why ? '★ ' : ''}${esc(x.playwright)}<button data-unpick="${mid}" aria-label="Remove">×</button></span>` : ''; }).join('') : '<span class="chip muted">House method</span>'}
+        ${ready.some((x) => !chosen.includes(Number(x.id))) ? `<select id="mpick"><option value="">${chosen.length ? '+ Compare with…' : '+ Choose a playwright…'}</option>${ready.filter((x) => !chosen.includes(Number(x.id))).map((x) => `<option value="${x.id}">${esc(x.playwright)}${x.title ? ` — ${esc(x.title)}` : ''}</option>`).join('')}</select>` : ''}
+        ${ready.length ? '<button id="suggest" class="sm">Suggest</button>' : '<a class="small" href="#/methods">Method Archive is empty</a>'}
+        ${chosen.length > 1 ? `<span class="tiny muted">${chosen.length} productions, one per method</span>` : ''}
+        ${suggestions && !suggestions.recommendations.length ? `<span class="tiny muted">${esc(suggestions.note || 'No recommendation.')}</span>` : ''}
       </div>` : ''}
       <label>Research sources (optional): one link per line, such as PAM records, articles or court documents. Text after a link on the same line is kept as a note.</label>
       <textarea id="rsources" style="min-height:70px" placeholder="https://pam-em80.onrender.com/... the case this play is about"></textarea>
@@ -104,14 +107,18 @@ async function renderHome() {
 
     const keepPrompt = (fn) => () => { const pv = app.querySelector('#prompt')?.value, sv = app.querySelector('#rsources')?.value; fn(); draw(); if (pv) app.querySelector('#prompt').value = pv; if (sv) app.querySelector('#rsources').value = sv; };
     app.querySelectorAll('[data-kind]').forEach((b) => (b.onclick = keepPrompt(() => { kind = b.dataset.kind; localStorage.setItem('pw.kind', kind); })));
-    app.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = keepPrompt(() => { mode = b.dataset.mode; localStorage.setItem('pw.mode', mode); suggestions = null; })));
+    app.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = keepPrompt(() => { mode = b.dataset.mode; localStorage.setItem('pw.mode', mode); suggestions = null; chosen = []; })));
     const sug = app.querySelector('#suggest');
     if (sug) sug.onclick = (e) => act(e.target, async () => {
       const pv = app.querySelector('#prompt').value;
       if (!pv.trim()) throw new Error('Describe what to write first.');
       suggestions = await api('/methods/suggest', { body: { prompt: pv, kind } });
-      draw(); app.querySelector('#prompt').value = pv;
+      chosen = [...new Set([...chosen, ...suggestions.recommendations.map((r) => r.method_id)])];
+      keepPrompt(() => {})();
     });
+    const pick = app.querySelector('#mpick');
+    if (pick) pick.onchange = keepPrompt(() => { if (pick.value) chosen.push(Number(pick.value)); });
+    app.querySelectorAll('[data-unpick]').forEach((b) => (b.onclick = keepPrompt(() => { chosen = chosen.filter((x) => x !== Number(b.dataset.unpick)); })));
     const setSeg = (seg, v) => seg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.v === v));
     app.querySelectorAll('.seg[data-step]').forEach((seg) => seg.querySelectorAll('button').forEach((b) => (b.onclick = () => setSeg(seg, b.dataset.v))));
     app.querySelectorAll('[data-all]').forEach((b) => (b.onclick = () => app.querySelectorAll('.seg[data-step]').forEach((s) => setSeg(s, b.dataset.all))));
@@ -130,7 +137,7 @@ async function renderHome() {
       if (v('sfx') && settings.sfx === d.sfx) delete settings.sfxFromBrief;
       if (mode === 'write') settings.mode = 'write';
       settings.researchSources = v('rsources').value;
-      const methodIds = mode === 'write' ? [...app.querySelectorAll('[data-method]:checked')].map((x) => Number(x.dataset.method)) : [];
+      const methodIds = mode === 'write' ? chosen : [];
       const r = await api('/projects', { body: { kind, prompt: v('prompt').value, title: v('title').value, modes, settings, methodIds, sourceText: v('sourceText')?.value.trim() || undefined } });
       if (r.ids?.length > 1) { toast(`${r.ids.length} productions started, one per method`); location.hash = '#/'; route(); } else location.hash = `#/project/${r.id}`;
     });
