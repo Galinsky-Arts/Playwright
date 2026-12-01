@@ -5,7 +5,7 @@ Makes **audiobooks** and **full-cast radio plays** in the style of golden-age ra
 Pipeline (each step can be **Auto** or **Manual**; Manual pauses for you to review and edit):
 
 1. **Understand the request**: turns your instructions into a brief (work, edits, intensity, music, effects).
-2. **Find the text**: Project Gutenberg, Wikisource, Internet Archive, or your own pasted/uploaded text.
+2. **Find the text**: Project Gutenberg (through the Gutenberg API at gutenbergapi.com when `GUTENBERG_API_KEY` is set, otherwise Gutendex and the gutenberg.org mirrors), Wikisource, Internet Archive, or your own pasted/uploaded text.
 3. **Research**: the work, period, characters and how each should sound, and period-correct music (web search).
 4. **Adapt the script**: a cue list of lines with delivery notes, sound effects and music cues. Your edits are applied and logged.
 5. **Cast the voices**: reuses voices from the character bank, or designs new ones and saves them.
@@ -23,6 +23,7 @@ The **studio** is a multitrack timeline. Click any clip to change its words or d
 | Voices (design, clone, speak) | MiniMax, Fish Audio, ElevenLabs, ElevenLabs via fal.ai | `MINIMAX_API_KEY`, `FISH_AUDIO_API_KEY`, `ELEVENLABS_API_KEY`, `FAL_KEY` |
 | Music | ElevenLabs Music / Stable Audio via fal.ai, MiniMax Music; Mozart AI once its early-access API is granted (apply at mozartai.com/api) | `FAL_KEY`, `MINIMAX_API_KEY`, `MOZART_API_KEY` |
 | Sound effects | ElevenLabs SFX / Stable Audio via fal.ai | `FAL_KEY` |
+| Public-domain texts | Gutenberg API (gutenbergapi.com, via RapidAPI); falls back to Gutendex and the gutenberg.org mirrors without a key | `GUTENBERG_API_KEY` (`GUTENBERG_API_HOST`, `GUTENBERG_API_BASE`) |
 | Email | Resend or any SMTP server | `RESEND_API_KEY` + `MAIL_FROM`, or `SMTP_URL` |
 
 Other settings: `DATABASE_URL` (Postgres), `SITE_PASSWORD`, `SESSION_SECRET`, `PUBLIC_URL`, `DEFAULT_EMAIL`, `JOB_CONCURRENCY`.

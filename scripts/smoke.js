@@ -13,6 +13,14 @@ async function check(name, fn) {
   catch (e) { results.push(`FAIL ${name}: ${e.message.slice(0, 400)}`); }
 }
 
+if (process.env.GUTENBERG_API_KEY) {
+  await check('Gutenberg API search + text "The Group"', async () => {
+    const src = await import('../src/sources.js');
+    const c = (await src.searchGutenbergApi('The Group Warren'))[0];
+    const t = await src.fetchGutenbergApiText(c.id);
+    return `#${c.id} ${c.title} ${t.length} chars; has "N----": ${t.includes('N----')}`;
+  });
+}
 await check('wikisource search', async () => { const r = await (await import('../src/sources.js')).searchWikisource('The Group Warren'); return r.slice(0, 3).map((x) => x.title).join(' | '); });
 await check('gutenberg mirrors: download #29224', async () => { const t = await fetchText({ origin: 'gutenberg', id: 29224 }); return `${t.length} chars; has "N----": ${t.includes('N----')}`; });
 await check('internet archive search', async () => { const r = await (await import('../src/sources.js')).searchArchive('The Group Mercy Otis Warren'); return `${r.length} results: ${r.slice(0, 2).map((x) => x.title).join(' | ')}`; });

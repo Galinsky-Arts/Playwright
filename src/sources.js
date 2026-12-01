@@ -4,9 +4,36 @@ import { fetchWithLogin } from './sitelogins.js';
 
 const UA = { 'User-Agent': 'PlaywrightStudio/0.1 (audio drama tool)' };
 
-// Gutendex is the friendliest API, but it sits behind a bot check that can block
-// servers; Project Gutenberg's own search page is the fallback.
+// Gutenberg API (gutenbergapi.com, served through RapidAPI) is the primary route for
+// Project Gutenberg books: search, then cleaned text by ebook number. It needs
+// GUTENBERG_API_KEY (a RapidAPI key). Without a key, or if it fails, the older route
+// is used: Gutendex, then gutenberg.org's search page, then the official mirrors.
+const GAPI_HOST = () => process.env.GUTENBERG_API_HOST || 'project-gutenberg-books-api.p.rapidapi.com';
+const GAPI_BASE = () => (process.env.GUTENBERG_API_BASE || `https://${GAPI_HOST()}/api`).replace(/\/$/, '');
+export const hasGutenbergApi = () => !!process.env.GUTENBERG_API_KEY;
+const gapiHeaders = () => ({ ...UA, 'X-RapidAPI-Key': process.env.GUTENBERG_API_KEY, 'X-RapidAPI-Host': GAPI_HOST() });
+
+export async function searchGutenbergApi(query) {
+  const j = await fetchJson(`${GAPI_BASE()}/books?q=${encodeURIComponent(query)}&page_size=10`, { headers: gapiHeaders(), signal: AbortSignal.timeout(30000) }, 'Gutenberg API search');
+  return (j.results || []).slice(0, 10).map((b) => ({
+    origin: 'gutenberg', id: b.id, title: b.title,
+    author: (b.authors || []).map((a) => a.name).join('; '),
+    url: `https://www.gutenberg.org/ebooks/${b.id}`,
+    downloads: b.download_count,
+  }));
+}
+
+export async function fetchGutenbergApiText(id) {
+  const j = await fetchJson(`${GAPI_BASE()}/books/${encodeURIComponent(id)}/text?cleaning_mode=simple`, { headers: gapiHeaders(), signal: AbortSignal.timeout(60000) }, 'Gutenberg API text');
+  if (!j.text || j.text.length < 200) throw new Error(`Gutenberg API returned no text for #${id}`);
+  return stripGutenberg(j.text);
+}
+
 export async function searchGutenberg(query) {
+  if (hasGutenbergApi()) {
+    try { return await searchGutenbergApi(query); }
+    catch (e) { console.warn('Gutenberg API search failed, using the fallback route:', e.message.slice(0, 120)); }
+  }
   try { return await searchGutendex(query); }
   catch (e) { console.warn('Gutendex failed, using gutenberg.org search:', e.message.slice(0, 80)); return searchGutenbergSite(query); }
 }
@@ -58,6 +85,10 @@ export async function searchAll(query) {
 export async function fetchText(cand) {
   if (cand.origin === 'gutenberg') {
     const id = String(cand.id);
+    if (hasGutenbergApi()) {
+      try { return await fetchGutenbergApiText(id); }
+      catch (e) { console.warn(`Gutenberg API text for #${id} failed, using the mirrors:`, e.message.slice(0, 120)); }
+    }
     const nested = id.length > 1 ? `${id.slice(0, -1).split('').join('/')}/${id}` : `0/${id}`;
     // gutenberg.org can refuse cloud servers, so fall back to official mirrors.
     const urls = [cand.textUrl, `https://www.gutenberg.org/cache/epub/${id}/pg${id}.txt`,
