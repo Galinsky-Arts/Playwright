@@ -99,9 +99,13 @@ function stepOptions(k, kind, m, d) {
     <label class="inline"><input type="checkbox" id="reuse" checked> Reuse voices already in the character bank</label>`);
   if (k === 'voicecheck') return wrap('<span class="tiny muted">Listener: Google Gemini (hears each voice sample)</span>');
   if (k === 'perform') return wrap(`<label class="inline">Performance</label><select id="intensity" style="width:auto">${['auto', 'restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${x === 'auto' ? 'selected' : ''} value="${x}">${x === 'auto' ? 'From my description' : x}</option>`).join('')}</select>`);
-  if (k === 'sfx') return wrap(`<label class="inline">Sound-effect generator</label>${sel('sfxProvider', m.sfxProviders, d.sfxProvider)}
+  // If the public-domain library has nothing that fits a cue: leave it silent (free) or make it with a generator (paid).
+  const fallback = (id, list, cur) => sel(id, [{ key: '', label: 'Leave the cue silent (free)' }, ...list.filter((p) => p.key !== 'commons')], cur || '');
+  if (k === 'sfx') return wrap(`<label class="inline">Sound effects from</label>${sel('sfxProvider', m.sfxProviders, d.sfxProvider)}
+    <label class="inline">If the library has nothing that fits</label>${fallback('sfxFallback', m.sfxProviders, d.sfxFallback)}
     <label class="inline"><input type="checkbox" id="sfx" ${d.sfx ? 'checked' : ''}> Include sound effects</label>`);
-  if (k === 'music') return wrap(`<label class="inline">Music generator</label>${sel('musicProvider', m.musicProviders, d.musicProvider)}
+  if (k === 'music') return wrap(`<label class="inline">Music from</label>${sel('musicProvider', m.musicProviders, d.musicProvider)}
+    <label class="inline">If the library has nothing that fits</label>${fallback('musicFallback', m.musicProviders, d.musicFallback)}
     <label class="inline"><input type="checkbox" id="music" ${d.music ? 'checked' : ''}> Include music</label>`);
   if (k === 'mix' || k === 'master') return wrap('<span class="tiny muted">No post-processing: every clip goes into the file exactly as generated.</span>');
   return '';
@@ -210,13 +214,14 @@ async function renderHome() {
       const email = v('email').value.trim(); localStorage.setItem('pw.email', email);
       const settings = {
         voiceProvider: v('voiceProvider').value, intensity: v('intensity').value,
-        musicProvider: v('musicProvider')?.value || d.musicProvider, music: v('music') ? v('music').checked : d.music, musicFromBrief: false,
+        musicProvider: v('musicProvider')?.value || d.musicProvider, musicFallback: v('musicFallback') ? v('musicFallback').value : (d.musicFallback || ''),
+        music: v('music') ? v('music').checked : d.music, musicFromBrief: false,
         reuseBankVoices: v('reuse').checked, email,
         ...(v('accentMethod') ? { accentMethod: v('accentMethod').value, dialectReview: v('dialectReview').checked } : {}),
         radioVoice: v('radioVoice')?.value || 'announcer', company: v('company').value.trim(),
         sponsors: v('sponsors').value.split('\n').map((x) => x.trim()).filter(Boolean),
       };
-      if (v('sfx')) { settings.sfx = v('sfx').checked; settings.sfxFromBrief = false; settings.sfxProvider = v('sfxProvider').value; }
+      if (v('sfx')) { settings.sfx = v('sfx').checked; settings.sfxFromBrief = false; settings.sfxProvider = v('sfxProvider').value; settings.sfxFallback = v('sfxFallback').value; }
       // If the user left the music/sfx boxes at their defaults, let their written request decide.
       if (settings.music === d.music) delete settings.musicFromBrief;
       if (v('sfx') && settings.sfx === d.sfx) delete settings.sfxFromBrief;
@@ -563,7 +568,7 @@ async function renderLicences() {
 
 // ------------------------------------------------------------------ costs
 const usd = (x) => `$${(x || 0).toFixed((x || 0) < 1 ? 3 : 2)}`;
-const PROVIDER_NAMES = { anthropic: 'Anthropic (Claude)', fish: 'Fish Audio', fal: 'fal.ai', minimax: 'MiniMax', elevenlabs: 'ElevenLabs', commons: 'Wikimedia Commons (free)', stability: 'Stability AI (Stable Audio)', mureka: 'Mureka' };
+const PROVIDER_NAMES = { anthropic: 'Anthropic (Claude)', fish: 'Fish Audio', fal: 'fal.ai', minimax: 'MiniMax', elevenlabs: 'ElevenLabs', commons: 'Public-domain library (free)', stability: 'Stability AI (Stable Audio)', mureka: 'Mureka' };
 
 async function renderProjectCosts(el, pid) {
   const c = await api(`/projects/${pid}/costs`);
