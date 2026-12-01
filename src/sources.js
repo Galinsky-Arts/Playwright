@@ -8,7 +8,7 @@ const UA = { 'User-Agent': 'PlaywrightStudio/0.1 (audio drama tool)' };
 // Project Gutenberg books: search, then cleaned text by ebook number. It needs
 // GUTENBERG_API_KEY (a RapidAPI key). Without a key, or if it fails, the older route
 // is used: Gutendex, then gutenberg.org's search page, then the official mirrors.
-const GAPI_HOST = () => process.env.GUTENBERG_API_HOST || 'project-gutenberg-books-api.p.rapidapi.com';
+const GAPI_HOST = () => process.env.GUTENBERG_API_HOST || 'project-gutenberg-free-books-api1.p.rapidapi.com';
 const GAPI_BASE = () => (process.env.GUTENBERG_API_BASE || `https://${GAPI_HOST()}/api`).replace(/\/$/, '');
 export const hasGutenbergApi = () => !!process.env.GUTENBERG_API_KEY;
 const gapiHeaders = () => ({ ...UA, 'X-RapidAPI-Key': process.env.GUTENBERG_API_KEY, 'X-RapidAPI-Host': GAPI_HOST() });
