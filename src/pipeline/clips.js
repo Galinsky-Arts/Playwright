@@ -46,7 +46,18 @@ async function produce(clip, project) {
       speed: p.speed ?? ch?.performance?.speed ?? INTENSITY_SPEED[s.intensity] ?? 1,
       pitch: p.pitch ?? ch?.performance?.pitch,
     };
-    const out = await gen.speak(voice, { text, direction: clip.direction, emotion: clip.emotion, params: { ...params, nonverbal: p.nonverbal, accent_tag: ch?.performance?.accent_tag } });
+    const method = project.research?.dialect?.realization?.method;
+    // Most accurate method: a coached guide recording of this line, converted into the
+    // character's voice (the pronunciation comes from the coached speaker).
+    if (p.guide_path) {
+      const { ensureLocal } = await import('../storage.js');
+      const fs = await import('node:fs');
+      const guide = await fs.promises.readFile(await ensureLocal(p.guide_path));
+      const out = await gen.convertSpeech(voice, guide);
+      return ingest(out.buffer, out.ext, `projects/${project.id}/voice`, { speech: true });
+    }
+    if (method === 'coached_sts') throw Object.assign(new Error('This production is voiced from coached guide recordings: upload the guide recording for this line, then it is converted into the character\'s voice.'), { permanent: true });
+    const out = await gen.speak(voice, { text, direction: clip.direction, emotion: clip.emotion, pronMode: method, params: { ...params, nonverbal: p.nonverbal, pron: p.pron, accent_tag: ch?.performance?.accent_tag } });
     return ingest(out.buffer, out.ext, `projects/${project.id}/voice`, { speech: true });
   }
   if (clip.track === 'sfx') {

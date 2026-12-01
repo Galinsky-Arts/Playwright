@@ -229,13 +229,64 @@ async function fishCall(fn) {
 let workingFishModel = null;
 const fishModels = () => [...new Set([workingFishModel, process.env.FISH_TTS_MODEL, 'drama-3', 'drama-3-preview', 's2-pro'].filter(Boolean))];
 export const speechModel = (provider) => (provider === 'fish' ? fishModels()[0] : provider === 'minimax' ? MM_MODEL : provider === 'fal_elevenlabs' ? (process.env.FAL_TTS_MODEL || 'eleven-v3') : provider);
+// Which engines can follow a pronunciation specification word by word (IPA phoneme
+// tags). Only what each provider documents is listed; anything else is treated as
+// unable, so the dialect step falls back rather than trusting a description.
+const ELEVEN_IPA_MODELS = ['eleven_flash_v2', 'eleven_turbo_v2', 'eleven_monolingual_v1'];
+export function phonemeSupport(provider) {
+  if (provider === 'elevenlabs') {
+    const model = process.env.ELEVENLABS_TTS_MODEL || 'eleven_v3';
+    return ELEVEN_IPA_MODELS.includes(model)
+      ? { label: `ElevenLabs (${model})`, ipa: true, note: 'SSML <phoneme alphabet="ipa"> tags' }
+      : { label: `ElevenLabs (${model})`, ipa: false, note: `phoneme tags are documented only for ${ELEVEN_IPA_MODELS.join(', ')}, which act far less expressively; set ELEVENLABS_TTS_MODEL to one of them to use phonemes` };
+  }
+  if (provider === 'fish') return { label: 'Fish Audio Drama 3', ipa: false, note: 'no documented IPA or phoneme input for English' };
+  if (provider === 'minimax') return { label: 'MiniMax Speech', ipa: false, note: 'no documented IPA input for English' };
+  if (provider === 'fal_elevenlabs') return { label: 'ElevenLabs v3 via fal.ai', ipa: false, note: 'eleven_v3 has no phoneme tags' };
+  return { label: provider || 'this engine', ipa: false, note: 'no phoneme input' };
+}
+
+// Verse arrives with a line break at every verse line; engines read each break as the
+// end of a phrase, which gives the sing-song beat on every line. Speak by the sense.
+export const prose = (t) => String(t || '').replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+
+// Annotated words (from the pronunciation specification) as IPA phoneme tags.
+export function withPhonemes(text, pron = []) {
+  let out = text;
+  for (const w of pron) {
+    if (!w.word || !w.ipa) continue;
+    const esc = w.word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`(?<![\\w>])${esc}(?![\\w<])`), `<phoneme alphabet="ipa" ph="${w.ipa.replace(/"/g, '')}">${w.word}</phoneme>`);
+  }
+  return out;
+}
+
 // The exact text a provider is sent (direction as a bracket cue where supported).
 export function textSentTo(voice, line) {
-  if (voice.provider === 'minimax') return line.params?.nonverbal ? `(${line.params.nonverbal}) ${line.text}` : line.text;
-  // The character's accent goes into every line's direction, so no line slips into another accent.
-  const accent = voice.settings?.accent_tag || line.params?.accent_tag;
+  const words = prose(line.text);
+  if (voice.provider === 'minimax') return line.params?.nonverbal ? `(${line.params.nonverbal}) ${words}` : words;
+  if (voice.provider === 'elevenlabs' && line.pronMode === 'phoneme_tts' && line.params?.pron?.length && phonemeSupport('elevenlabs').ipa) {
+    return withPhonemes(words, line.params.pron); // older ElevenLabs models do not take bracket directions
+  }
+  // The character's accent (identical for everyone in a speech tier) goes into every
+  // line's direction, so no line slips into another accent.
+  const accent = line.params?.accent_tag || voice.settings?.accent_tag;
   const dir = [line.direction, accent].filter(Boolean).join('; ');
-  return dir ? `[${dir}] ${line.text}` : line.text;
+  return dir ? `[${dir}] ${words}` : words;
+}
+
+// Speech-to-speech: a coached guide recording converted into a character's voice,
+// keeping the guide's vowels, consonants and rhythm (ElevenLabs voices only).
+export async function convertSpeech(voice, guideBuffer, filename = 'guide.mp3') {
+  if (voice.provider !== 'elevenlabs') throw Object.assign(new Error(`Speech-to-speech needs an ElevenLabs voice for this character (it has a ${voice.provider} voice). Recast it with ElevenLabs, or record the line directly.`), { permanent: true });
+  const fd = new FormData();
+  fd.append('audio', new Blob([guideBuffer]), filename);
+  fd.append('model_id', process.env.ELEVENLABS_STS_MODEL || 'eleven_multilingual_sts_v2');
+  fd.append('remove_background_noise', 'false');
+  const buf = await fetchBuffer(`https://api.elevenlabs.io/v1/speech-to-speech/${encodeURIComponent(voice.provider_voice_id)}?output_format=mp3_44100_128`, {
+    method: 'POST', headers: { 'xi-api-key': config.elevenKey }, body: fd,
+  }, 'ElevenLabs speech-to-speech');
+  return { buffer: buf, ext: 'mp3' };
 }
 // voice: { provider, provider_voice_id, settings }
 // line: { text, direction, emotion, params: { speed, pitch, volume } }
@@ -285,7 +336,7 @@ export async function speak(voice, line) {
     throw lastErr;
   }
   if (voice.provider === 'elevenlabs') {
-    const tagged = line.direction ? `[${line.direction}] ${text}` : text;
+    const tagged = textSentTo(voice, line);
     const buf = await fetchBuffer(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice.provider_voice_id)}?output_format=mp3_44100_128`, {
       method: 'POST', headers: { 'xi-api-key': config.elevenKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ text: tagged, model_id: process.env.ELEVENLABS_TTS_MODEL || 'eleven_v3' }),
@@ -294,7 +345,7 @@ export async function speak(voice, line) {
   }
   if (voice.provider === 'fal_elevenlabs') {
     const model = process.env.FAL_TTS_MODEL || 'fal-ai/elevenlabs/tts/eleven-v3';
-    const tagged = line.direction ? `[${line.direction}] ${text}` : text;
+    const tagged = textSentTo(voice, line);
     try {
       const out = await runFal(model, { text: tagged, voice: voice.provider_voice_id });
       return { buffer: await fetchBuffer(audioUrl(out)), ext: 'mp3' };
@@ -302,7 +353,7 @@ export async function speak(voice, line) {
       if (!/content_policy/.test(e.message)) throw e;
       // fal.ai's content filter can refuse period dialogue; the delivery note is often the trigger.
       try {
-        const out = await runFal(model, { text, voice: voice.provider_voice_id });
+        const out = await runFal(model, { text: prose(text), voice: voice.provider_voice_id });
         return { buffer: await fetchBuffer(audioUrl(out)), ext: 'mp3' };
       } catch (e2) {
         if (!/content_policy/.test(e2.message)) throw e2;

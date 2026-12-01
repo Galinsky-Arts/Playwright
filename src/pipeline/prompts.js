@@ -2,7 +2,7 @@
 
 // Every level is acted by expert stage actors reciting a play: a sustained, truthful
 // performance in which feeling holds or grows naturally through a speech and a scene.
-const ACTORS = 'Performed by brilliant classical stage actors reciting a play for radio: a true, sustained performance with complete commitment, excellent diction and natural breathing. Emotion holds or grows steadily through a speech and across a scene; it never jumps from one state to another without a reason in the words, and no line starts at a peak it has not earned.';
+const ACTORS = 'Performed by brilliant classical stage actors reciting a play for radio: a true, sustained performance with complete commitment, excellent diction and natural breathing. Emotion holds or grows steadily through a speech and across a scene; it never jumps from one state to another without a reason in the words, and no line starts at a peak it has not earned. Verse is spoken for its sense, as the great tragedians of the period declaimed it: formal, rhetorical and full-voiced, phrased by the thought and run on through the ends of verse lines, with the stress where the meaning puts it. Never a sing-song, never a beat on every other syllable, never a pitch that rises and falls by the metre.';
 const INTENSITY = {
   restrained: `${ACTORS} Understated and intimate.`,
   natural: `${ACTORS} Engaged and clearly characterised.`,
@@ -140,6 +140,7 @@ export const ADAPT_SYSTEM = `You are an adapter of stage plays and prose into go
 Rules:
 - Keep the author's dialogue verbatim, in order, except where the client's edit instructions require a change. Make each required change as minimally as the client asked, and record every change in "edits".
 - A character's whole speech is ONE "line" cue, however many sentences it has, so the actor performs it in one take with one continuous arc. Never split a speech into several cues. Only a speech longer than about 2,500 characters may be divided, at a paragraph break.
+- Verse: write each speech's "text" as continuous lines of words with the author's punctuation, without the verse line breaks (the actors speak verse for its sense, not its metre). Keep the author's words and spelling.
 - Stage directions become sound effects, a short narrator line, or delivery notes — never read stage directions aloud verbatim. Use the narrator sparingly: an opening introduction, scene settings, and only what a listener cannot infer.
 - Give every speech ONE short "direction" for the whole speech, and an "emotion", following the delivery guidance in the request. Keep each character's feeling continuous from their previous speech unless the scene gives a reason to change it. Never put a different direction on part of a speech.
 - Every "scene" cue names the acoustic "space" the scene happens in (where the characters physically are). All voices in a scene share it. Only a voice that is genuinely somewhere else (a god speaking from the heavens, a voice from below, a voice through a door, a letter read in the mind) gets its own "space" on that line; otherwise leave the line's space "".
@@ -228,12 +229,18 @@ export const EDIT_SCHEMA = { type: 'object', properties: { replacements: { type:
 // ------------------------------------------------------------------ casting
 export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, research, kind }) {
   const base = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || `${prof.gender || ''} ${prof.age || ''} voice for ${name}`;
-  const era = research.era_accent ? `Accent and era (shared by the whole cast): ${research.era_accent}. ` : '';
-  const real = prof.real_voice ? `Based on the real voice: ${prof.real_voice}. ` : '';
+  // With a dialect specification the accent is already in the brief (fixed per speech
+  // tier); the older free-text descriptions of each "real voice" are left out because
+  // they describe accents of their own and pull the cast apart.
+  const spec = !!research.dialect;
+  const era = !spec && research.era_accent ? `Accent and era (shared by the whole cast): ${research.era_accent}. ` : '';
+  const real = !spec && prof.real_voice ? `Based on the real voice: ${prof.real_voice}. ` : '';
   const authorNarrator = isNarrator && !/^(narrator|announcer)$/i.test(name);
+  const acting = 'A brilliant classical stage actor with an expressive, flexible voice that carries real emotion (anger, scorn, fear, grief, triumph), speaking naturally by the sense of the words, never sing-song.';
   const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.'
-    : authorNarrator ? `${name} in person, the author, introducing and guiding the listener through their own work: a real person of their time and place, intelligent, poised and warm, with an expert actor's command of the words.`
-    : isNarrator ? 'A classic radio-drama narrator: resonant, authoritative, crisp diction.' : `Performance: ${prof.dramatic_voice || intensityNote(intensity)}`;
+    : authorNarrator ? `${name} in person, the author, introducing and guiding the listener through their own work like the host of a golden-age radio drama: close to the microphone, intimate, warm and poised, with an expert actor's command of the words.`
+    : isNarrator ? 'A classic golden-age radio-drama narrator: resonant, warm, intimate, crisp diction.'
+    : `${acting}${spec ? '' : ` ${prof.dramatic_voice || intensityNote(intensity)}`}`;
   // The character's own voice and accent come first, so the limit never cuts them.
   return `Character: ${name} in "${work}". ${base.trim()} ${style} ${real}${base.includes('Accent:') ? '' : era}Dry, clean studio recording with no reverb or background noise.`.slice(0, 1990);
 }

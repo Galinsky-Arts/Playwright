@@ -139,3 +139,21 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .track-btns .tb.on { background: #c0392b; color: #fff; border-color: #c0392b; }
 .track-btns .tb.solo.on { background: var(--accent, #d4a53c); color: #1a1410; border-color: var(--accent, #d4a53c); }
 .track.silenced .clip { opacity: .35; }
+
+/* Studio rows: name, mute/solo, pan and volume in each row's header strip */
+.track-head { position: absolute; top: 2px; left: 6px; display: flex; align-items: center; gap: 4px; white-space: nowrap; background: #120e0cdd; padding: 1px 6px; border-radius: 4px; }
+.track-head b { position: static; background: none; padding: 0; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.track-head .tb { padding: 0 6px; height: 18px; line-height: 16px; font-size: 10px; font-weight: 700; border-radius: 4px; background: #120e0cdd; color: var(--muted); border: 1px solid #ffffff22; cursor: pointer; }
+.track-head .tb.on { background: #c0392b; color: #fff; border-color: #c0392b; }
+.track-head .tb.solo.on { background: var(--accent, #d4a53c); color: #1a1410; border-color: var(--accent, #d4a53c); }
+.track-head input.lr { width: 70px; height: 14px; margin: 0; padding: 0; }
+.track-head .pv, .track-head .vv { min-width: 34px; color: var(--muted); }
+.track.extra { background: #ffffff06; }
+.track .clip { position: absolute; }
+
+/* New production: every step listed, with its generator options */
+.modes.steps-first { grid-template-columns: 1fr; }
+.modes.steps-first .m { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.step-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
+.step-opts label.inline { margin: 0; font-size: 12px; }
+.track-head input.lr { accent-color: var(--accent, #d4a53c); }

@@ -84,6 +84,29 @@ function renderLogin() {
 }
 
 // ------------------------------------------------------------------ home
+// The generator options shown with each step on the new-production page.
+function stepOptions(k, kind, m, d) {
+  const sel = (id, list, cur) => `<select id="${id}" style="width:auto;max-width:100%">${list.map((p) => `<option value="${p.key}" ${p.key === cur ? 'selected' : ''} ${p.available === false ? 'disabled' : ''}>${esc(p.label)}${p.available === false ? ` (needs ${esc(p.needs || 'a key')})` : ''}${p.key === cur ? ' — default' : ''}</option>`).join('')}</select>`;
+  const wrap = (html) => `<div class="step-opts">${html}</div>`;
+  if (k === 'dialect') return wrap(`<label class="inline">Accent method</label>${sel('accentMethod', [
+    { key: 'auto', label: 'Most accurate the voice engine supports (else closest British accent)' },
+    { key: 'british_fallback', label: 'Closest British accent per speech tier' },
+    { key: 'phoneme_tts', label: 'IPA phoneme tags (needs an engine that obeys them)' },
+    { key: 'coached_sts', label: 'Coached guide recordings + speech-to-speech (you upload a guide per line)' }], d.accentMethod || 'auto')}
+    <label class="inline"><input type="checkbox" id="dialectReview"> Pause for a linguist's review of the specification</label>`);
+  if (k === 'cast') return wrap(`<label class="inline">Voice generator</label>${sel('voiceProvider', m.voiceProviders, d.voiceProvider)}
+    <label class="inline"><input type="checkbox" id="reuse" checked> Reuse voices already in the character bank</label>`);
+  if (k === 'voicecheck') return wrap('<span class="tiny muted">Listener: Google Gemini (hears each voice sample)</span>');
+  if (k === 'perform') return wrap(`<label class="inline">Performance</label><select id="intensity" style="width:auto">${['auto', 'restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${x === 'auto' ? 'selected' : ''} value="${x}">${x === 'auto' ? 'From my description' : x}</option>`).join('')}</select>`);
+  if (k === 'sfx') return wrap(`<label class="inline">Sound-effect generator</label>${sel('sfxProvider', m.sfxProviders, d.sfxProvider)}
+    <label class="inline"><input type="checkbox" id="sfx" ${d.sfx ? 'checked' : ''}> Include sound effects</label>`);
+  if (k === 'music') return wrap(`<label class="inline">Music generator</label>${sel('musicProvider', m.musicProviders, d.musicProvider)}
+    <label class="inline"><input type="checkbox" id="music" ${d.music ? 'checked' : ''}> Include music</label>`);
+  if (k === 'master' && kind === 'radio_play') return wrap(`<label class="inline">Sound</label><select id="radioStyle" style="width:auto"><option value="golden_age" ${d.radioStyle === 'golden_age' ? 'selected' : ''}>Golden-age radio (warm broadcast tone) — default</option><option value="modern" ${d.radioStyle !== 'golden_age' ? 'selected' : ''}>Modern, clean</option></select>
+    <label class="inline"><input type="checkbox" id="postProcessing" ${d.postProcessing ? 'checked' : ''}> Rooms, leveling, music ducking and mastering</label>`);
+  return '';
+}
+
 async function renderHome() {
   const [m, projects] = await Promise.all([meta(), api('/projects')]);
   let kind = localStorage.getItem('pw.kind') || 'radio_play';
@@ -131,7 +154,8 @@ async function renderHome() {
     app.innerHTML = `
     <div class="card">
       <h1>New production</h1>
-      <div class="kind-pick">
+      <label>Title (optional — ${mode === 'write' ? 'one is chosen while writing' : 'found automatically'})</label><input id="title">
+      <div class="kind-pick" style="margin-top:10px">
         <button data-kind="radio_play" class="${kind === 'radio_play' ? 'on' : ''}"><b>Radio play</b><span class="small muted">Full cast, dramatic performance, music and sound effects, like the golden age of radio.</span></button>
         <button data-kind="audiobook" class="${kind === 'audiobook' ? 'on' : ''}"><b>Audiobook</b><span class="small muted">A narrator whose voice suits the book's genre, read chapter by chapter.</span></button>
       </div>
@@ -144,26 +168,12 @@ async function renderHome() {
       <label>Research sources (optional): one link per line, such as PAM records, articles or court documents. Text after a link on the same line is kept as a note.</label>
       <textarea id="rsources" style="min-height:70px" placeholder="https://pam-em80.onrender.com/... the case this play is about"></textarea>
       <p class="tiny muted" style="margin:4px 0 0">Research reads these first and treats them as the primary record. For password-protected sites like PAM, save the password under <a href="#/logins">Site logins</a> so the server can get in.</p>
-      <div class="grid2">
-        <div><label>Title (optional — ${mode === 'write' ? 'one is chosen while writing' : 'found automatically'})</label><input id="title"></div>
-        <div><label>Email the finished file to</label><input id="email" type="email" value="${esc(d.email || localStorage.getItem('pw.email') || '')}"></div>
-      </div>
-      <details style="margin-top:14px"><summary>Steps: everything runs automatically unless you set a step to Manual (it will pause there so you can review and edit)</summary>
-        <div class="row" style="margin-top:8px"><button class="sm" data-all="auto">All automatic</button><button class="sm" data-all="manual">All manual</button></div>
-        <div class="modes">${order.map((k) => `<div class="m"><span title="${esc(m.steps[k].help)}">${esc(m.steps[k].label)}</span>
-          <span class="seg" data-step="${k}"><button data-v="auto" class="on">Auto</button><button data-v="manual">Manual</button></span></div>`).join('')}</div>
-      </details>
-      <details style="margin-top:10px"><summary>Voices, music and sound</summary>
-        <div class="grid2">
-          <div><label>Voice provider</label><select id="voiceProvider">${m.voiceProviders.map((p) => `<option value="${p.key}" ${p.key === d.voiceProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label)}${p.available ? '' : ` (needs ${p.needs})`}</option>`).join('')}</select></div>
-          <div><label>Performance</label><select id="intensity">${['auto', 'restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${x === 'auto' ? 'selected' : ''} value="${x}">${x === 'auto' ? 'From my description' : x}</option>`).join('')}</select></div>
-          <div><label>Music</label><select id="musicProvider">${m.musicProviders.map((p) => `<option value="${p.key}" ${p.key === d.musicProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label)}</option>`).join('')}</select>
-            <label><input type="checkbox" id="music" ${d.music ? 'checked' : ''}> Include music</label></div>
-          ${kind === 'radio_play' ? `<div><label>Sound effects</label><select id="sfxProvider">${m.sfxProviders.map((p) => `<option value="${p.key}" ${p.key === d.sfxProvider ? 'selected' : ''} ${p.available ? '' : 'disabled'}>${esc(p.label)}</option>`).join('')}</select>
-            <label><input type="checkbox" id="sfx" ${d.sfx ? 'checked' : ''}> Include sound effects</label></div>` : ''}
-        </div>
-        <label><input type="checkbox" id="reuse" checked> Reuse voices already saved in the character bank</label>
-      </details>
+      <label>Email the finished file to</label><input id="email" type="email" value="${esc(d.email || localStorage.getItem('pw.email') || '')}">
+      <h2 style="margin-top:18px">Steps</h2>
+      <p class="tiny muted" style="margin:0 0 6px">Every step runs automatically. Set one to Manual to pause there so you can review and edit. The generator each step uses is set to the best one available; change it from its menu.</p>
+      <div class="row"><button class="sm" data-all="auto">All automatic</button><button class="sm" data-all="manual">All manual</button></div>
+      <div class="modes steps-first">${order.map((k) => `<div class="m"><span class="grow"><b class="small">${esc(m.steps[k].label)}</b><br><span class="tiny muted">${esc(m.steps[k].help)}</span>${stepOptions(k, kind, m, d)}</span>
+        <span class="seg" data-step="${k}"><button data-v="auto" class="on">Auto</button><button data-v="manual">Manual</button></span></div>`).join('')}</div>
       ${mode === 'adapt' ? `<details style="margin-top:10px"><summary>Use my own text instead of searching the libraries</summary>
         <textarea id="sourceText" placeholder="Paste the full text here" style="min-height:120px"></textarea>
       </details>` : ''}
@@ -192,8 +202,11 @@ async function renderHome() {
       const v = (id) => app.querySelector(`#${id}`);
       const email = v('email').value.trim(); localStorage.setItem('pw.email', email);
       const settings = {
-        voiceProvider: v('voiceProvider').value, intensity: v('intensity').value, musicProvider: v('musicProvider').value,
-        music: v('music').checked, musicFromBrief: false, reuseBankVoices: v('reuse').checked, email,
+        voiceProvider: v('voiceProvider').value, intensity: v('intensity').value,
+        musicProvider: v('musicProvider')?.value || d.musicProvider, music: v('music') ? v('music').checked : d.music, musicFromBrief: false,
+        reuseBankVoices: v('reuse').checked, email,
+        ...(v('accentMethod') ? { accentMethod: v('accentMethod').value, dialectReview: v('dialectReview').checked } : {}),
+        ...(v('radioStyle') ? { radioStyle: v('radioStyle').value, postProcessing: v('postProcessing').checked } : {}),
       };
       if (v('sfx')) { settings.sfx = v('sfx').checked; settings.sfxFromBrief = false; settings.sfxProvider = v('sfxProvider').value; }
       // If the user left the music/sfx boxes at their defaults, let their written request decide.
@@ -366,6 +379,25 @@ function renderDetail(el, key, d, m, reload) {
       <p class="small">${edits.length} edit(s) made to the text:</p>
       <ul class="small">${edits.map((e) => `<li>“${esc(e.original)}” → “${esc(e.replacement)}” ${e.reason ? `<span class="muted">(${esc(e.reason)})</span>` : ''}</li>`).join('')}</ul>
       <p class="small">Edit any line, direction, sound effect or music cue in the studio. <a href="#/studio/${pid}">Open the script in the studio →</a></p>`;
+    return;
+  }
+  if (key === 'dialect') {
+    const x = p.research?.dialect;
+    if (!x) { el.innerHTML = `${title}<p class="small muted">Not researched yet. This step identifies the real people behind the characters, writes a pronunciation specification from period evidence, and annotates the script before any voice is cast.</p>`; return; }
+    const rv = x.review || {};
+    el.innerHTML = `${title}<p class="small">${esc(x.place_and_date)}. ${esc(x.summary)}</p>
+      <div class="card"><b class="small">Voiced by:</b> <span class="small">${esc(x.realization?.label || '')}</span><div class="tiny muted">${esc(x.realization?.reason || '')}</div></div>
+      <label>Cast key and speech tiers</label>
+      <table class="small"><tr><th>Character</th><th>Real person</th><th>Tier</th></tr>${(x.cast_key || []).map((c) => `<tr><td>${esc(c.character)}</td><td>${esc(c.real_person)} <span class="tiny muted">(${esc(c.confidence)})</span></td><td>${esc(c.tier)}</td></tr>`).join('')}</table>
+      ${(x.tiers || []).map((t) => `<details><summary>${esc(t.label)}</summary><p class="small"><b>Reconstruction:</b> ${esc(t.reconstruction)}</p><p class="small"><b>British fallback:</b> ${esc(t.fallback_british)} <span class="muted">${esc(t.fallback_reason)}</span></p></details>`).join('')}
+      <details><summary>${(x.features || []).filter((f) => f.decision === 'adopt').length} of ${(x.features || []).length} features adopted</summary><ul class="small">${(x.features || []).map((f) => `<li><b>${esc(f.name)}</b> — ${esc(f.decision)}${f.tiers?.length ? ` (${esc(f.tiers.join(', '))})` : ''}, ${esc(f.confidence)}: /${esc(f.ipa_modern)}/ → [${esc(f.ipa_period)}]</li>`).join('')}</ul></details>
+      <p class="small">${x.annotation?.words || 0} words annotated in IPA across ${x.annotation?.lines || 0} of ${x.annotation?.of || 0} speeches. <a href="/api/projects/${pid}/dialect.md" target="_blank">Open the full specification and annotated script</a> (send it to a historical linguist with sample lines).</p>
+      <label>Linguist review</label>
+      <div class="row"><select id="dv"><option value="unreviewed">Not reviewed</option><option value="approved">Approved</option><option value="changes_needed">Changes needed</option></select><input id="dr" class="grow" placeholder="Reviewer" value="${esc(rv.reviewer || '')}"></div>
+      <textarea id="dn" placeholder="Reviewer's notes">${esc(rv.notes || '')}</textarea>
+      <div style="margin-top:8px"><button class="primary" id="dsave">Save review</button></div>`;
+    el.querySelector('#dv').value = rv.status || 'unreviewed';
+    el.querySelector('#dsave').onclick = (e) => act(e.target, async () => { await api(`/projects/${pid}/dialect/review`, { body: { status: el.querySelector('#dv').value, reviewer: el.querySelector('#dr').value, notes: el.querySelector('#dn').value } }); reload(); }, 'Saved');
     return;
   }
   if (key === 'cast') return renderCast(el, title, d, m, reload);

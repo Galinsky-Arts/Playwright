@@ -66,6 +66,14 @@ export async function speak(voice, line) {
   await record({ provider: providerName(voice.provider), operation: 'speech', ...price, detail: { model: r.model || voices.speechModel(voice.provider), voice: voice.name } });
   return r;
 }
+export async function convertSpeech(voice, guide) {
+  if (fake()) return fakeAudio(2, 220);
+  const usd = (guide.length / 16000 / 60) * (PRICES.elevenlabs.ttsPer1kChars || 0) * 1; // about one minute = 1k characters
+  await guard(usd);
+  const r = await voices.convertSpeech(voice, guide);
+  await record({ provider: 'elevenlabs', operation: 'speech_to_speech', units: 1, unit: 'requests', usd, estimated: true, detail: { voice: voice.name } });
+  return r;
+}
 // Sound generators refuse prompts that read as violent ("the slaughter of the
 // citizens"). When that happens the platform keeps trying new wordings until one
 // is accepted: each new variation is written knowing every wording already

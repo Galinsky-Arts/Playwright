@@ -2,11 +2,11 @@
 // drag it to move it, play from anywhere, and export the final mix.
 import { api, esc, toast, fmtTime, media, act } from './lib.js';
 
-const TRACKS = [
-  { key: 'voice', label: 'Voices', h: 64 },
-  { key: 'sfx', label: 'Sound effects', h: 46 },
-  { key: 'music', label: 'Music', h: 46 },
-];
+// Rows ("lanes"): one per character, each at its own place left or right, plus any
+// extra rows a character needs for another position; one row for effects, one for music.
+const LANE_H = { voice: 48, sfx: 40, music: 40 };
+const laneOf = (c) => c.params?.lane || (c.track === 'voice' ? (c.character_id ? `c${c.character_id}` : 'voice') : c.track);
+const panText = (p) => (Math.abs(p) < 0.02 ? 'C' : `${p < 0 ? 'L' : 'R'}${Math.round(Math.abs(p) * 100)}`);
 const EMOTIONS = ['', 'neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'];
 const DEF_GAIN = (c) => (c.track === 'voice' ? 0 : c.track === 'sfx' ? (c.kind === 'ambience' ? -17 : -4) : c.params?.role === 'bed' ? -13 : c.params?.role === 'theme' ? 0 : -2);
 const est = (c) => c.duration_ms || (c.track === 'voice' ? Math.max(800, c.text.split(/\s+/).length * 380) : (c.params?.seconds || 4) * 1000);
@@ -17,7 +17,8 @@ const hue = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.cha
 const color = (c) => (c.track === 'voice' ? `hsl(${hue(c.character_name || 'x')} 45% 38%)` : c.track === 'sfx' ? 'hsl(200 35% 32%)' : 'hsl(280 30% 34%)');
 
 export async function renderStudio(root, projectId) {
-  const [{ project, cast }, initialClips, m] = await Promise.all([api(`/projects/${projectId}`), api(`/projects/${projectId}/clips`), api('/meta')]);
+  const [{ project, cast }, initialClips, m, initialLanes] = await Promise.all([api(`/projects/${projectId}`), api(`/projects/${projectId}/clips`), api('/meta'), api(`/projects/${projectId}/lanes`)]);
+  let lanes = initialLanes;
   window.__spaces = m.spaces || [];
   let clips = initialClips;
   let pxPerSec = Number(localStorage.getItem('pw.zoom') || 16);
@@ -49,14 +50,27 @@ export async function renderStudio(root, projectId) {
 
   // ------------------------------------------------------------ playback
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
-  // Mute and solo per track: every clip plays through its track's gain.
+  // Each row has its own volume, pan, mute and solo; every clip plays through its row
+  // (the final mix uses the same pan and volume).
   const trackState = { muted: new Set(), solo: new Set() };
-  try { const saved = JSON.parse(sessionStorage.getItem(`pw-tracks-${projectId}`) || '{}'); trackState.muted = new Set(saved.muted || []); trackState.solo = new Set(saved.solo || []); } catch { /* none */ }
-  const trackGain = Object.fromEntries(TRACKS.map((t) => { const g = ctx.createGain(); g.connect(ctx.destination); return [t.key, g]; }));
+  try { const saved = JSON.parse(sessionStorage.getItem(`pw-lanes-${projectId}`) || '{}'); trackState.muted = new Set(saved.muted || []); trackState.solo = new Set(saved.solo || []); } catch { /* none */ }
+  const laneNodes = new Map();
+  const nodeFor = (laneId) => {
+    if (!laneNodes.has(laneId)) {
+      const g = ctx.createGain(); const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+      if (p) g.connect(p).connect(ctx.destination); else g.connect(ctx.destination);
+      laneNodes.set(laneId, { g, p });
+    }
+    return laneNodes.get(laneId);
+  };
   const audible = (key) => (trackState.solo.size ? trackState.solo.has(key) : !trackState.muted.has(key));
   const applyTracks = () => {
-    for (const t of TRACKS) trackGain[t.key].gain.setTargetAtTime(audible(t.key) ? 1 : 0, ctx.currentTime, 0.02);
-    try { sessionStorage.setItem(`pw-tracks-${projectId}`, JSON.stringify({ muted: [...trackState.muted], solo: [...trackState.solo] })); } catch { /* private mode */ }
+    for (const l of lanes) {
+      const n = nodeFor(l.id);
+      n.g.gain.setTargetAtTime(audible(l.id) ? 10 ** ((Number(l.gain_db) || 0) / 20) : 0, ctx.currentTime, 0.02);
+      if (n.p) n.p.pan.setTargetAtTime(Number(l.pan) || 0, ctx.currentTime, 0.02);
+    }
+    try { sessionStorage.setItem(`pw-lanes-${projectId}`, JSON.stringify({ muted: [...trackState.muted], solo: [...trackState.solo] })); } catch { /* private mode */ }
   };
   applyTracks();
   const buffers = new Map();
@@ -75,7 +89,7 @@ export async function renderStudio(root, projectId) {
       const buf = await loadBuf(c); if (!buf || playing !== p) return;
       const src = ctx.createBufferSource(); src.buffer = buf;
       const g = ctx.createGain(); g.gain.value = 10 ** ((DEF_GAIN(c) + (c.gain_db || 0)) / 20);
-      src.connect(g).connect(trackGain[c.track] || ctx.destination);
+      src.connect(g).connect(nodeFor(lanes.some((l) => l.id === laneOf(c)) ? laneOf(c) : (c.track === 'voice' ? `c${c.character_id}` : c.track)).g);
       let when = p.t0 + (c.start_ms - p.from) / 1000, offset = 0;
       const total = span(c) / 1000;
       if (c.track === 'sfx' && c.kind === 'ambience' && c.params?.loop && c.params?.target_ms > buf.duration * 1000) src.loop = true;
@@ -125,15 +139,22 @@ export async function renderStudio(root, projectId) {
     let ruler = '';
     for (let s = 0; s * pxPerSec < W; s += stepSec) ruler += `<span style="left:${s * pxPerSec}px">${fmtTime(s * 1000)}</span>`;
     let html = `<div class="ruler" id="ruler" style="width:${W}px">${ruler}</div>`;
-    for (const t of TRACKS) {
-      html += `<div class="track ${audible(t.key) ? '' : 'silenced'}" style="height:${t.h + 22}px;width:${W}px"><div class="track-label"><b>${t.label}</b>`
-        + `<span class="track-btns"><button class="tb ${trackState.muted.has(t.key) ? 'on' : ''}" data-mute="${t.key}" title="Mute ${t.label}">M</button>`
-        + `<button class="tb solo ${trackState.solo.has(t.key) ? 'on' : ''}" data-solo="${t.key}" title="Solo ${t.label} (hear only this track)">S</button></span></div>`;
-      for (const c of clips.filter((x) => x.track === t.key && x.start_ms != null)) {
+    const known = new Set(lanes.map((l) => l.id));
+    for (const l of lanes) {
+      const h = LANE_H[l.track] || 44;
+      html += `<div class="track ${l.primary ? '' : 'extra'} ${audible(l.id) ? '' : 'silenced'}" style="height:${h + 24}px;width:${W}px"><div class="track-label"><div class="track-head">`
+        + `<b title="${esc(l.name)}">${esc(l.name)}</b>`
+        + `<button class="tb ${trackState.muted.has(l.id) ? 'on' : ''}" data-mute="${l.id}" title="Mute this row">M</button>`
+        + `<button class="tb solo ${trackState.solo.has(l.id) ? 'on' : ''}" data-solo="${l.id}" title="Solo this row (hear only it)">S</button>`
+        + `<span class="tiny" title="Pan: where this voice stands, left to right">Pan</span><input type="range" class="lr" data-pan="${l.id}" min="-100" max="100" step="1" value="${Math.round((Number(l.pan) || 0) * 100)}"><span class="tiny pv">${panText(Number(l.pan) || 0)}</span>`
+        + `<span class="tiny" title="Volume of this row in dB">Vol</span><input type="range" class="lr" data-vol="${l.id}" min="-30" max="12" step="1" value="${Number(l.gain_db) || 0}"><span class="tiny vv">${Number(l.gain_db) || 0} dB</span>`
+        + (l.track === 'voice' && l.character_id ? (l.primary ? `<button class="tb" data-addlane="${l.character_id}" data-name="${esc(l.name)}" title="Add another row for this character, at a different place on the stage">+ row</button>` : `<button class="tb" data-dellane="${l.id}" title="Remove this row (its lines go back to the character's first row)">×</button>`) : '')
+        + `</div></div>`;
+      for (const c of clips.filter((x) => x.start_ms != null && (known.has(laneOf(x)) ? laneOf(x) : (x.track === 'voice' ? `c${x.character_id}` : x.track)) === l.id)) {
         const w = Math.max(4, (span(c) / 1000) * pxPerSec);
         const label = c.track === 'voice' ? `${c.character_name || ''}: ${c.text}` : c.text;
         html += `<div class="clip ${c.status} ${c.locked ? 'locked' : ''} ${selected === c.id ? 'sel' : ''}" data-id="${c.id}" title="${esc(label.slice(0, 300))}"
-          style="left:${(c.start_ms / 1000) * pxPerSec}px;width:${w}px;height:${t.h}px;background:${color(c)}">
+          style="left:${(c.start_ms / 1000) * pxPerSec}px;width:${w}px;height:${h}px;top:22px;background:${color(c)}">
           ${c.audio_path && w > 24 ? `<canvas data-peaks="${c.id}"></canvas>` : ''}<div class="lbl">${esc(label.slice(0, 120))}</div></div>`;
       }
       html += '</div>';
@@ -146,7 +167,26 @@ export async function renderStudio(root, projectId) {
     const toggle = (set, key) => { set.has(key) ? set.delete(key) : set.add(key); applyTracks(); drawTimeline(); };
     inner.querySelectorAll('[data-mute]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); toggle(trackState.muted, b.dataset.mute); }));
     inner.querySelectorAll('[data-solo]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); toggle(trackState.solo, b.dataset.solo); }));
+    // Pan and volume: heard at once while dragging, saved when released (the mix uses them too).
+    const laneSet = (laneId, field, value, label) => {
+      const l = lanes.find((x) => x.id === laneId); if (!l) return;
+      l[field] = value; applyTracks(); if (label) label.textContent = field === 'pan' ? panText(value) : `${value} dB`;
+    };
+    const saveLane = (laneId, body) => act(null, () => api(`/projects/${projectId}/lanes/${laneId}`, { method: 'PATCH', body }));
+    inner.querySelectorAll('[data-pan]').forEach((r) => {
+      r.onpointerdown = (e) => e.stopPropagation();
+      r.oninput = () => laneSet(r.dataset.pan, 'pan', Number(r.value) / 100, r.nextElementSibling);
+      r.onchange = () => saveLane(r.dataset.pan, { pan: Number(r.value) / 100 });
+    });
+    inner.querySelectorAll('[data-vol]').forEach((r) => {
+      r.onpointerdown = (e) => e.stopPropagation();
+      r.oninput = () => laneSet(r.dataset.vol, 'gain_db', Number(r.value), r.nextElementSibling);
+      r.onchange = () => saveLane(r.dataset.vol, { gain_db: Number(r.value) });
+    });
+    inner.querySelectorAll('[data-addlane]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); const name = prompt('Name the new row (e.g. where the character stands in that scene):', `${b.dataset.name}: far left`); if (!name) return; act(null, async () => { await api(`/projects/${projectId}/lanes`, { body: { character_id: Number(b.dataset.addlane), name } }); await reloadLanes(); }, 'Row added: select a line and choose this row under "Row (position)"'); }));
+    inner.querySelectorAll('[data-dellane]').forEach((b) => (b.onclick = (e) => { e.stopPropagation(); if (!confirm('Remove this row? Its lines go back to the character\'s first row.')) return; act(null, async () => { await api(`/projects/${projectId}/lanes/${b.dataset.dellane}`, { method: 'DELETE' }); await reloadLanes(); await reloadClips(); }); }));
   }
+  async function reloadLanes() { lanes = await api(`/projects/${projectId}/lanes`); applyTracks(); drawTimeline(); }
 
   // Waveforms, drawn lazily for clips that scroll into view.
   const peakCache = new Map();
@@ -230,6 +270,8 @@ export async function renderStudio(root, projectId) {
     : `<div class="grid2"><div><label>Length (seconds)</label><input id="i_sec" type="number" min="1" max="600" value="${p.seconds || Math.round((c.duration_ms || 4000) / 1000)}"></div>
         ${c.track === 'music' ? `<div><label>Role</label><select id="i_role">${['theme', 'transition', 'bed', 'sting'].map((r) => `<option ${r === p.role ? 'selected' : ''}>${r}</option>`).join('')}</select></div>`
         : `<div><label>Placement</label><select id="i_place"><option value="foreground" ${c.kind !== 'ambience' ? 'selected' : ''}>foreground</option><option value="background" ${c.kind === 'ambience' ? 'selected' : ''}>background ambience</option></select></div>`}</div>`}
+      ${isVoice ? `<label>Row (position on the stage)</label><div class="row"><select id="i_lane" class="grow">${lanes.filter((l) => l.track === 'voice' && l.character_id === c.character_id).map((l) => `<option value="${l.primary ? '' : l.id}" ${laneOf(c) === l.id ? 'selected' : ''}>${esc(l.name)} (${panText(Number(l.pan) || 0)})</option>`).join('')}</select>
+        <label class="tiny" style="margin:0"><input type="checkbox" id="i_lanescene" style="width:auto"> all of ${esc(c.character_name || 'this character')}'s lines in this scene</label></div>` : ''}
       ${isVoice ? `<label>Room (this scene: ${esc(p.space || 'small_room')})</label><select id="i_space"><option value="">Same room as the scene</option>${(window.__spaces || []).map((x) => `<option value="${x.key}" ${p.space_override === x.key ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select>` : ''}
       <label>Volume <span id="gv">${c.gain_db || 0}</span> dB</label><input type="range" id="i_gain" min="-24" max="12" step="1" value="${c.gain_db || 0}">
       <div class="row" style="margin-top:12px">
@@ -250,6 +292,7 @@ export async function renderStudio(root, projectId) {
       v('#i_pitch').oninput = (e) => (v('#ptv').textContent = e.target.value);
     }
     v('#i_gain').oninput = (e) => (v('#gv').textContent = e.target.value);
+    if (isVoice && v('#i_lane')) v('#i_lane').onchange = (e) => act(null, async () => { await api(`/clips/${c.id}/lane`, { body: { lane: e.target.value || null, scene: v('#i_lanescene').checked } }); await reloadClips(); select(c.id); }, 'Moved; the mix uses this row\'s pan and volume');
     const body = () => {
       const b = { text: v('#i_text').value, gain_db: Number(v('#i_gain').value) };
       if (isVoice) Object.assign(b, { direction: v('#i_dir').value, emotion: v('#i_emo').value || null, character_id: Number(v('#i_char').value), params: { speed: Number(v('#i_speed').value), pitch: Number(v('#i_pitch').value), space_override: v('#i_space').value || null } });

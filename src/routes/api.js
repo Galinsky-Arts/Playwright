@@ -173,6 +173,47 @@ api.get('/projects/:id/clips', wrap(async (req, res) => {
                        WHERE k.project_id=$1 ORDER BY k.seq`, [id(req)]));
 }));
 
+// Studio lanes (rows): pan and volume per row; extra rows per character.
+api.get('/projects/:id/lanes', wrap(async (req, res) => {
+  const { resolveLanes } = await import('../pipeline/lanes.js');
+  res.json(await resolveLanes(id(req)));
+}));
+api.patch('/projects/:id/lanes/:lane', wrap(async (req, res) => {
+  const pid = id(req); const lane = String(req.params.lane).replace(/[^\w-]/g, '').slice(0, 40);
+  const b = req.body || {}; const x = {};
+  if ('pan' in b) x.pan = Math.max(-1, Math.min(1, Number(b.pan) || 0));
+  if ('gain_db' in b) x.gain_db = Math.max(-30, Math.min(12, Number(b.gain_db) || 0));
+  if (typeof b.name === 'string') x.name = b.name.slice(0, 80);
+  await q(`UPDATE projects SET settings = jsonb_set(settings, '{lanes}', COALESCE(settings->'lanes', '{}'::jsonb) || jsonb_build_object($2::text, COALESCE(settings->'lanes'->$2, '{}'::jsonb) || $3::jsonb)) WHERE id=$1`, [pid, lane, JSON.stringify(x)]);
+  res.json({ ok: true });
+}));
+api.post('/projects/:id/lanes', wrap(async (req, res) => {
+  const pid = id(req); const b = req.body || {};
+  const ch = await one('SELECT id, name FROM characters WHERE id=$1', [Number(b.character_id)]);
+  if (!ch) throw bad('Choose a character for the new row.');
+  const lane = `c${ch.id}-${Date.now().toString(36)}`;
+  const x = { track: 'voice', character_id: ch.id, name: (b.name || `${ch.name} (2)`).slice(0, 80), pan: Math.max(-1, Math.min(1, Number(b.pan) || 0)), gain_db: 0 };
+  await q(`UPDATE projects SET settings = jsonb_set(settings, '{lanes}', COALESCE(settings->'lanes', '{}'::jsonb) || jsonb_build_object($2::text, $3::jsonb)) WHERE id=$1`, [pid, lane, JSON.stringify(x)]);
+  res.json({ id: lane });
+}));
+api.delete('/projects/:id/lanes/:lane', wrap(async (req, res) => {
+  const pid = id(req); const lane = String(req.params.lane);
+  if (!/^c\d+-/.test(lane)) throw bad('Only extra rows can be removed.');
+  await q(`UPDATE clips SET params = params - 'lane' WHERE project_id=$1 AND params->>'lane' = $2`, [pid, lane]);
+  await q(`UPDATE projects SET settings = jsonb_set(settings, '{lanes}', COALESCE(settings->'lanes', '{}'::jsonb) - $2::text) WHERE id=$1`, [pid, lane]);
+  res.json({ ok: true });
+}));
+// Move a line (or all of its character's lines in that scene) onto a lane.
+api.post('/clips/:id/lane', wrap(async (req, res) => {
+  const c = await one('SELECT * FROM clips WHERE id=$1', [id(req)]);
+  if (!c) throw bad('no such clip');
+  const lane = req.body?.lane ? String(req.body.lane).slice(0, 40) : null;
+  const set = lane ? `params = params || jsonb_build_object('lane', '${lane.replace(/[^\w-]/g, '')}'::text)` : `params = params - 'lane'`;
+  if (req.body?.scene) await q(`UPDATE clips SET ${set} WHERE project_id=$1 AND character_id=$2 AND scene=$3 AND track='voice'`, [c.project_id, c.character_id, c.scene]);
+  else await q(`UPDATE clips SET ${set} WHERE id=$1`, [c.id]);
+  res.json({ ok: true });
+}));
+
 const CLIP_FIELDS = ['text', 'direction', 'emotion', 'character_id', 'start_ms', 'locked', 'gain_db', 'fade_in_ms', 'fade_out_ms'];
 api.patch('/clips/:id', wrap(async (req, res) => {
   const cid = id(req); const b = req.body || {};
@@ -403,6 +444,36 @@ api.post('/clips/:id/upload', upload.single('file'), wrap(async (req, res) => {
   if (!c || !req.file) throw bad('Choose an audio file.');
   const left = await fillLines(c.project_id, [c], [req.file]);
   res.json({ ok: true, remaining: left });
+}));
+
+// ------------------------------------------------------------ speech & dialect
+// The pronunciation specification as one document, for a historical linguist to review.
+api.get('/projects/:id/dialect.md', wrap(async (req, res) => {
+  const { specMarkdown } = await import('../pipeline/dialect.js');
+  const p = await one('SELECT * FROM projects WHERE id=$1', [id(req)]);
+  if (!p) throw bad('no such production');
+  const clips = req.query.script === '0' ? [] : await many(`SELECT text, params FROM clips WHERE project_id=$1 AND track='voice' ORDER BY seq`, [p.id]);
+  res.type('text/markdown; charset=utf-8').set('Content-Disposition', `inline; filename="pronunciation-spec-${p.id}.md"`).send(specMarkdown(p, clips));
+}));
+// The reviewer's verdict on the specification: approved, or changes needed (with notes).
+api.post('/projects/:id/dialect/review', wrap(async (req, res) => {
+  const pid = id(req);
+  const { status, reviewer = '', notes = '' } = req.body || {};
+  if (!['approved', 'changes_needed', 'unreviewed'].includes(status)) throw bad('status must be approved, changes_needed or unreviewed');
+  await q(`UPDATE projects SET research = jsonb_set(research, '{dialect,review}', $2::jsonb), updated_at=now() WHERE id=$1 AND research ? 'dialect'`,
+    [pid, JSON.stringify({ status, reviewer: String(reviewer).slice(0, 200), notes: String(notes).slice(0, 4000), at: new Date().toISOString() })]);
+  await log(pid, `Pronunciation specification review: ${status}${reviewer ? ` (${reviewer})` : ''}${notes ? `: ${notes.slice(0, 300)}` : ''}`);
+  res.json({ ok: true });
+}));
+// A coached guide recording for one line; it is converted into the character's voice.
+api.post('/clips/:id/guide', upload.single('file'), wrap(async (req, res) => {
+  const c = await one('SELECT * FROM clips WHERE id=$1', [id(req)]);
+  if (!c || !req.file) throw bad('Choose the guide recording.');
+  const ext = (req.file.originalname.split('.').pop() || 'mp3').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp3';
+  const key = await saveBlob(`projects/${c.project_id}/guides`, ext, req.file.buffer);
+  await q(`UPDATE clips SET params = params || jsonb_build_object('guide_path', $2::text) WHERE id=$1`, [c.id, key]);
+  await regenerate(c.id);
+  res.json({ ok: true });
 }));
 
 // ------------------------------------------------------------ costs

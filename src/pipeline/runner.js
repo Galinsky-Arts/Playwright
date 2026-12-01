@@ -67,6 +67,9 @@ export async function approve(projectId, key) {
 
 // Run a step again, and everything after it.
 export async function rerunFrom(projectId, key) {
+  // Productions made before a step was added (e.g. Speech & dialect) get it now, in order.
+  const p = await one('SELECT kind, settings FROM projects WHERE id=$1', [projectId]);
+  if (p) await initSteps(projectId, p.kind, {}, p.settings?.mode || 'adapt');
   const s = await one('SELECT ord FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
   if (!s) throw new Error('no such step');
   await q(`UPDATE steps SET status='pending', progress=0, message='', error=NULL WHERE project_id=$1 AND ord >= $2`, [projectId, s.ord]);

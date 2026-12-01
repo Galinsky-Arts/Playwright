@@ -8,6 +8,7 @@ import { run, probeMs } from '../audio.js';
 import { config } from '../config.js';
 import { roomGraph, impulseFor, DEFAULT_SPACE } from './spaces.js';
 import { ensureLocal, newPath, abs, persist } from '../storage.js';
+import { resolveLanes, laneOf } from './lanes.js';
 
 const BATCH = 40;
 
@@ -80,17 +81,8 @@ async function renderLayer(items, out, tmp, onBatch) {
 // The result is a temporary file, deleted once its batch is rendered.
 const MICRO_FADE_IN = 0.012, MICRO_FADE_OUT = 0.03;
 
-// Each speaking character gets a fixed place left or right of centre so voices are
-// easier to tell apart; narration stays in the middle. -1 is hard left, 1 hard right.
-const PAN_SLOTS = [-0.35, 0.35, -0.6, 0.6, -0.15, 0.15, -0.5, 0.5, -0.25, 0.25, -0.7, 0.7];
-async function characterPans(projectId) {
-  const rows = await many(`SELECT character_id, min(seq) AS first, bool_or(kind = 'narration') AS narr
-                           FROM clips WHERE project_id=$1 AND track='voice' AND character_id IS NOT NULL
-                           GROUP BY character_id ORDER BY min(seq)`, [projectId]);
-  const pans = new Map(); let k = 0;
-  for (const r of rows) pans.set(String(r.character_id), r.narr ? 0 : PAN_SLOTS[k++ % PAN_SLOTS.length]);
-  return pans;
-}
+// Each clip is panned and leveled by its studio lane (see lanes.js): every character
+// stands at its own place left or right of centre, narration in the middle.
 const panFilter = (p) => {
   if (!p) return '';
   const l = p <= 0 ? 1 : 1 - p, r = p >= 0 ? 1 : 1 + p;
@@ -151,7 +143,7 @@ async function mixLayers(projectId, progress = () => {}) {
   if (!clips.some((c) => c.track === 'voice')) throw new Error('There is no recorded speech to mix yet.');
   // Post-processing (leveling, rooms, fades, ducking, mastering) is off unless the production turns it on.
   const post = (await one('SELECT settings FROM projects WHERE id=$1', [projectId]))?.settings?.postProcessing === true;
-  const pans = await characterPans(projectId);
+  const lanes = new Map((await resolveLanes(projectId)).map((l) => [l.id, l]));
   // Only one project's layers are kept on disk at a time.
   await fs.promises.rm(path.join(config.dataDir, 'premix'), { recursive: true, force: true }).catch(() => {});
   await fs.promises.rm(path.join(config.dataDir, 'fx'), { recursive: true, force: true }).catch(() => {});
@@ -174,7 +166,8 @@ async function mixLayers(projectId, progress = () => {}) {
         for (const c of slice) {
           if (done % 10 === 0) await progress(0.02 + ti * span + (i / Math.max(1, mine.length)) * span, `${track === 'voice' ? 'Voices' : track === 'sfx' ? 'Effects' : 'Music'}: ${post ? 'leveling clips and placing them in their rooms' : 'placing clips'} (${done} of ${clips.length})`);
           done++;
-          const pan = c.track === 'voice' ? (pans.get(String(c.character_id)) || 0) : 0;
+          const lane = lanes.get(laneOf(c)) || {};
+          const pan = Math.max(-1, Math.min(1, Number(lane.pan) || 0));
           const src = await ensureLocal(c.audio_path);
           const file = post ? await processClip(c, src, tmp, pan) : await rawClip(c, src, tmp, pan);
           // Only true ambience is ever looped (crossfaded into a loop by the generator's length);
@@ -184,7 +177,7 @@ async function mixLayers(projectId, progress = () => {}) {
           const [fi, fo] = post ? DEFAULT_FADES(c) : (trimTo ? [loopable ? 800 : 0, 1500] : [0, 0]);
           items.push({
             file, temp: true, start: c.start_ms, dur: await probeMs(file),
-            gain: DEFAULT_GAIN(c) + (c.gain_db || 0), fadeIn: c.fade_in_ms || fi, fadeOut: c.fade_out_ms || fo,
+            gain: DEFAULT_GAIN(c) + (c.gain_db || 0) + (Number(lane.gain_db) || 0), fadeIn: c.fade_in_ms || fi, fadeOut: c.fade_out_ms || fo,
             trimTo, loop: !!(loopable && c.params.target_ms > (c.duration_ms || 0) + 500),
           });
         }
@@ -231,6 +224,15 @@ const MASTER_CHAIN = 'highpass=f=30,equalizer=f=250:t=q:w=1.2:g=-1.5,equalizer=f
   'highshelf=f=10000:g=1.5,acompressor=threshold=-20dB:ratio=2:attack=25:release=300:knee=4:makeup=1,' +
   'alimiter=limit=0.9:attack=5:release=60:level=false';
 
+// Golden-age radio colour (settings.radioStyle = "golden_age"): the warm, slightly
+// narrowed band of a 1940s broadcast heard on a family radio set, with a little
+// valve-style saturation and broadcast compression. Gentle enough to stay clear for a
+// whole play; no added hiss or crackle.
+export const GOLDEN_AGE_CHAIN = 'highpass=f=85:p=2,lowpass=f=8500:p=2,' +
+  'equalizer=f=160:t=q:w=1.0:g=2,equalizer=f=1800:t=q:w=1.2:g=2.5,equalizer=f=5500:t=q:w=1.5:g=-2,' +
+  'acompressor=threshold=-24dB:ratio=3:attack=10:release=250:knee=6:makeup=2,' +
+  'volume=-3dB,asoftclip=type=tanh:threshold=0.85,volume=3dB';
+
 export const masterProject = (projectId, progress = () => {}) => exclusive(() => masterLayers(projectId, progress), progress);
 
 async function masterLayers(projectId, progress = () => {}) {
@@ -240,6 +242,8 @@ async function masterLayers(projectId, progress = () => {}) {
     await mixLayers(projectId, (f, m) => progress(0.02 + f * 0.5, m));
   }
   const { inputs, chain, post } = sumGraph(projectId);
+  const style = (await one('SELECT settings FROM projects WHERE id=$1', [projectId]))?.settings?.radioStyle;
+  const MASTER = style === 'golden_age' ? `${GOLDEN_AGE_CHAIN},${MASTER_CHAIN}` : MASTER_CHAIN;
   if (!post) {
     // No mastering: the summed tracks are only encoded to MP3.
     await progress(0.6, 'Encoding the mix (no mastering)');
@@ -248,13 +252,13 @@ async function masterLayers(projectId, progress = () => {}) {
     return saveRender(projectId, out, progress, null);
   }
   await progress(0.55, 'Mastering: measuring loudness');
-  const measure = await runStderr(['-hide_banner', ...inputs, '-filter_complex', `${chain};[final]${MASTER_CHAIN},loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[o]`, '-map', '[o]', '-f', 'null', '-']);
+  const measure = await runStderr(['-hide_banner', ...inputs, '-filter_complex', `${chain};[final]${MASTER},loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[o]`, '-map', '[o]', '-f', 'null', '-']);
   const m = JSON.parse(measure.slice(measure.lastIndexOf('{'), measure.lastIndexOf('}') + 1));
   await progress(0.75, 'Mastering: EQ, compression, limiting, loudness');
   const out = newPath(`projects/${projectId}/renders`, 'mp3');
   const ln = `loudnorm=I=-16:TP=-1.5:LRA=11:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true`;
-  await run('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', `${chain};[final]${MASTER_CHAIN},${ln},aresample=44100[o]`, '-map', '[o]', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '192k', abs(out)]);
-  return saveRender(projectId, out, progress, Number(m.input_i));
+  await run('ffmpeg', ['-y', '-v', 'error', ...inputs, '-filter_complex', `${chain};[final]${MASTER},${ln},aresample=44100[o]`, '-map', '[o]', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '192k', abs(out)]);
+  return { ...(await saveRender(projectId, out, progress, Number(m.input_i))), style };
 }
 
 async function saveRender(projectId, out, progress, measuredLufs) {
