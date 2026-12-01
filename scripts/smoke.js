@@ -16,7 +16,7 @@ async function check(name, fn) {
 if (process.env.GUTENBERG_API_KEY) {
   await check('Gutenberg API search + text "The Group"', async () => {
     const src = await import('../src/sources.js');
-    const c = (await src.searchGutenbergApi('The Group Warren'))[0];
+    const c = (await src.searchGutenbergApi('The Group', { title: 'The Group', author: 'Mercy Otis Warren' }))[0];
     const t = await src.fetchGutenbergApiText(c.id);
     return `#${c.id} ${c.title} ${t.length} chars; has "N----": ${t.includes('N----')}`;
   });

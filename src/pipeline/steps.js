@@ -100,7 +100,7 @@ STEP_DEFS.source.run = async ({ project, progress, log }) => {
   }
   const queries = [brief.search_query, [brief.title, brief.author].filter(Boolean).join(' '), brief.title].filter(Boolean);
   let cands = [];
-  for (const qy of [...new Set(queries)]) { cands = await searchAll(qy); if (cands.length) break; }
+  for (const qy of [...new Set(queries)]) { cands = await searchAll(qy, { title: brief.title, author: brief.author }); if (cands.length) break; }
   // Gutenberg's search can refuse cloud servers; try the ebook number the brief suggested.
   if (brief.gutenberg_id > 0 && !cands.some((c) => c.origin === 'gutenberg' && c.id === brief.gutenberg_id)) {
     cands.unshift({ origin: 'gutenberg', id: brief.gutenberg_id, title: `${brief.title} (Project Gutenberg #${brief.gutenberg_id}, number suggested from memory; check the text)`, author: brief.author || '', url: `https://www.gutenberg.org/ebooks/${brief.gutenberg_id}` });

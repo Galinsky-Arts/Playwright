@@ -13,11 +13,16 @@ const GAPI_BASE = () => (process.env.GUTENBERG_API_BASE || `https://${GAPI_HOST(
 export const hasGutenbergApi = () => !!process.env.GUTENBERG_API_KEY;
 const gapiHeaders = () => ({ ...UA, 'X-RapidAPI-Key': process.env.GUTENBERG_API_KEY, 'X-RapidAPI-Host': GAPI_HOST() });
 
-export async function searchGutenbergApi(query) {
-  const j = await fetchJson(`${GAPI_BASE()}/books?q=${encodeURIComponent(query)}&page_size=10`, { headers: gapiHeaders(), signal: AbortSignal.timeout(30000) }, 'Gutenberg API search');
-  return (j.results || []).slice(0, 10).map((b) => ({
+// Searches by title (and the author's surname when known), which this API matches
+// more precisely than a free-text query.
+export async function searchGutenbergApi(query, hint = {}) {
+  const params = new URLSearchParams({ title: hint.title || query, page_size: '10' });
+  const surname = (hint.author || '').trim().split(/\s+/).pop();
+  if (hint.title && surname) params.set('author', surname);
+  const j = await fetchJson(`${GAPI_BASE()}/books?${params}`, { headers: gapiHeaders(), signal: AbortSignal.timeout(30000) }, 'Gutenberg API search');
+  return (j.results || j.books || j.data || []).slice(0, 10).map((b) => ({
     origin: 'gutenberg', id: b.id, title: b.title,
-    author: (b.authors || []).map((a) => a.name).join('; '),
+    author: b.author || (b.authors || []).map((a) => a.name).join('; '),
     url: `https://www.gutenberg.org/ebooks/${b.id}`,
     downloads: b.download_count,
   }));
@@ -25,13 +30,14 @@ export async function searchGutenbergApi(query) {
 
 export async function fetchGutenbergApiText(id) {
   const j = await fetchJson(`${GAPI_BASE()}/books/${encodeURIComponent(id)}/text?cleaning_mode=simple`, { headers: gapiHeaders(), signal: AbortSignal.timeout(60000) }, 'Gutenberg API text');
-  if (!j.text || j.text.length < 200) throw new Error(`Gutenberg API returned no text for #${id}`);
-  return stripGutenberg(j.text);
+  const text = j.text || j.content;
+  if (!text || text.length < 200) throw new Error(`Gutenberg API returned no text for #${id}`);
+  return stripGutenberg(text);
 }
 
-export async function searchGutenberg(query) {
+export async function searchGutenberg(query, hint) {
   if (hasGutenbergApi()) {
-    try { return await searchGutenbergApi(query); }
+    try { return await searchGutenbergApi(query, hint); }
     catch (e) { console.warn('Gutenberg API search failed, using the fallback route:', e.message.slice(0, 120)); }
   }
   try { return await searchGutendex(query); }
@@ -77,8 +83,8 @@ export async function searchArchive(query) {
   return (j.response?.docs || []).map((d) => ({ origin: 'archive', id: d.identifier, title: d.title, author: [].concat(d.creator || []).join('; '), url: `https://archive.org/details/${d.identifier}` }));
 }
 
-export async function searchAll(query) {
-  const settle = await Promise.allSettled([searchGutenberg(query), searchWikisource(query), searchArchive(query)]);
+export async function searchAll(query, hint) {
+  const settle = await Promise.allSettled([searchGutenberg(query, hint), searchWikisource(query), searchArchive(query)]);
   return settle.flatMap((s) => (s.status === 'fulfilled' ? s.value : []));
 }
 
