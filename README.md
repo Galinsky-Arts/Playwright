@@ -21,9 +21,13 @@ The **studio** is a multitrack timeline. Click any clip to change its words or d
 |---|---|---|
 | Language model + research | Anthropic | `ANTHROPIC_API_KEY` (`LLM_MODEL`, `RESEARCH_MODEL`) |
 | Voices (design, clone, speak) | MiniMax, Fish Audio, ElevenLabs, ElevenLabs via fal.ai | `MINIMAX_API_KEY`, `FISH_AUDIO_API_KEY`, `ELEVENLABS_API_KEY`, `FAL_KEY` |
-| Music | ElevenLabs Music / Stable Audio via fal.ai, MiniMax Music; Mozart AI once its early-access API is granted (apply at mozartai.com/api) | `FAL_KEY`, `MINIMAX_API_KEY`, `MOZART_API_KEY` |
-| Sound effects | ElevenLabs SFX / Stable Audio via fal.ai | `FAL_KEY` |
+| Music (default) | Public-domain library: Freesound and Wikimedia Commons through Openverse, Wikimedia Commons directly, Internet Archive (public-domain and CC0 items, and 78rpm records published before the US cutoff) | none (optional `OPENVERSE_CLIENT_ID` + `OPENVERSE_CLIENT_SECRET` for higher search limits) |
+| Music (generated) | Stable Audio, Google Lyria, Mureka, ElevenLabs Music / Stable Audio via fal.ai, MiniMax Music; Mozart AI once its early-access API is granted (apply at mozartai.com/api) | `STABILITY_API_KEY`, `GEMINI_API_KEY`, `MUREKA_API_KEY`, `FAL_KEY`, `MINIMAX_API_KEY`, `MOZART_API_KEY` |
+| Sound effects (default) | The same public-domain library (Freesound, Wikimedia Commons) | none |
+| Sound effects (generated) | Stable Audio, ElevenLabs SFX, ElevenLabs SFX / Stable Audio via fal.ai | `STABILITY_API_KEY`, `ELEVENLABS_API_KEY`, `FAL_KEY` |
 | Email | Resend or any SMTP server | `RESEND_API_KEY` + `MAIL_FROM`, or `SMTP_URL` |
+
+Music and sound effects come from the public-domain library unless a production chooses a generator. The library keeps only public-domain and CC0 recordings (set `LIBRARY_ALLOW_ATTRIBUTION=1` to also accept CC BY and CC BY-SA, with credit) and keeps a credit line for every recording it uses. Dated 78rpm records are public domain in the United States only; set `LIBRARY_US_PUBLIC_DOMAIN=0` to leave them out for worldwide distribution. `LIBRARY_SOURCES` limits the sources (a comma-separated subset of `openverse,commons,archive`). When the library has nothing that fits a cue, the cue is left silent, unless the production (or `DEFAULT_MUSIC_FALLBACK` / `DEFAULT_SFX_FALLBACK`) names a generator to make it instead. `DEFAULT_MUSIC_PROVIDER` and `DEFAULT_SFX_PROVIDER` change the default source.
 
 Other settings: `DATABASE_URL` (Postgres), `SITE_PASSWORD`, `SESSION_SECRET`, `PUBLIC_URL`, `DEFAULT_EMAIL`, `JOB_CONCURRENCY`.
 Audio is stored in Postgres (table `blobs`) and cached on local disk, so it survives restarts on hosts without a persistent disk.

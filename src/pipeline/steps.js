@@ -42,10 +42,14 @@ export function defaultSettings(kind) {
   const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
   return {
     voiceProvider,
-    // First source that is set up: Stable Audio, then fal.ai.
-    // Music: Mureka by default (Mozart AI once its API is connected); effects: Stable Audio.
-    musicProvider: process.env.DEFAULT_MUSIC_PROVIDER || (process.env.GEMINI_API_KEY ? 'google_lyria' : process.env.MUREKA_API_KEY ? 'mureka_music' : 'fal_elevenlabs_music'),
-    sfxProvider: process.env.DEFAULT_SFX_PROVIDER || (process.env.ELEVENLABS_API_KEY ? 'elevenlabs_sfx' : process.env.STABILITY_API_KEY ? 'stability_audio' : 'fal_elevenlabs_sfx'),
+    // Music and effects come from the public-domain library by default (no cost). The
+    // generators stay available on the production form, and as the fallback below.
+    musicProvider: process.env.DEFAULT_MUSIC_PROVIDER || 'commons',
+    sfxProvider: process.env.DEFAULT_SFX_PROVIDER || 'commons',
+    // When the library has nothing that fits a cue: '' leaves the cue silent (free);
+    // a generator's key makes that cue with the generator instead (paid).
+    musicFallback: process.env.DEFAULT_MUSIC_FALLBACK || '',
+    sfxFallback: process.env.DEFAULT_SFX_FALLBACK || '',
     music: kind === 'radio_play',
     sfx: kind === 'radio_play',
     intensity: 'auto',
