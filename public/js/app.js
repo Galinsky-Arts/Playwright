@@ -95,6 +95,7 @@ function stepOptions(k, kind, m, d) {
     { key: 'coached_sts', label: 'Coached guide recordings + speech-to-speech (you upload a guide per line)' }], d.accentMethod || 'auto')}
     <label class="inline"><input type="checkbox" id="dialectReview"> Pause for a linguist's review of the specification</label>`);
   if (k === 'cast') return wrap(`<label class="inline">Voice generator</label>${sel('voiceProvider', m.voiceProviders, d.voiceProvider)}
+    <label class="inline">Old-time radio sound in the voice</label><select id="radioVoice" style="width:auto"><option value="announcer" selected>Announcer only — default</option><option value="all">Every character</option><option value="none">None</option></select>
     <label class="inline"><input type="checkbox" id="reuse" checked> Reuse voices already in the character bank</label>`);
   if (k === 'voicecheck') return wrap('<span class="tiny muted">Listener: Google Gemini (hears each voice sample)</span>');
   if (k === 'perform') return wrap(`<label class="inline">Performance</label><select id="intensity" style="width:auto">${['auto', 'restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${x === 'auto' ? 'selected' : ''} value="${x}">${x === 'auto' ? 'From my description' : x}</option>`).join('')}</select>`);
@@ -102,8 +103,7 @@ function stepOptions(k, kind, m, d) {
     <label class="inline"><input type="checkbox" id="sfx" ${d.sfx ? 'checked' : ''}> Include sound effects</label>`);
   if (k === 'music') return wrap(`<label class="inline">Music generator</label>${sel('musicProvider', m.musicProviders, d.musicProvider)}
     <label class="inline"><input type="checkbox" id="music" ${d.music ? 'checked' : ''}> Include music</label>`);
-  if (k === 'master' && kind === 'radio_play') return wrap(`<label class="inline">Sound</label><select id="radioStyle" style="width:auto"><option value="golden_age" ${d.radioStyle === 'golden_age' ? 'selected' : ''}>Golden-age radio (warm broadcast tone) — default</option><option value="modern" ${d.radioStyle !== 'golden_age' ? 'selected' : ''}>Modern, clean</option></select>
-    <label class="inline"><input type="checkbox" id="postProcessing" ${d.postProcessing ? 'checked' : ''}> Rooms, leveling, music ducking and mastering</label>`);
+  if (k === 'mix' || k === 'master') return wrap('<span class="tiny muted">No post-processing: every clip goes into the file exactly as generated.</span>');
   return '';
 }
 
@@ -169,6 +169,13 @@ async function renderHome() {
       <textarea id="rsources" style="min-height:70px" placeholder="https://pam-em80.onrender.com/... the case this play is about"></textarea>
       <p class="tiny muted" style="margin:4px 0 0">Research reads these first and treats them as the primary record. For password-protected sites like PAM, save the password under <a href="#/logins">Site logins</a> so the server can get in.</p>
       <label>Email the finished file to</label><input id="email" type="email" value="${esc(d.email || localStorage.getItem('pw.email') || '')}">
+      <div class="card sponsor-box" style="margin-top:14px">
+        <h2 style="margin:0 0 4px">Sponsorship</h2>
+        <p class="tiny muted" style="margin:0 0 6px">The announcer opens the broadcast with the production company, the title and these sponsors, and thanks them at the close.</p>
+        <label>Production company</label><input id="company" value="${esc(d.company ?? 'The Columbia Players')}">
+        <label>Sponsors: one advertisement per line, read by the announcer</label>
+        <textarea id="sponsors" style="min-height:90px">${esc((d.sponsors || []).join('\n'))}</textarea>
+      </div>
       <h2 style="margin-top:18px">Steps</h2>
       <p class="tiny muted" style="margin:0 0 6px">Every step runs automatically. Set one to Manual to pause there so you can review and edit. The generator each step uses is set to the best one available; change it from its menu.</p>
       <div class="row"><button class="sm" data-all="auto">All automatic</button><button class="sm" data-all="manual">All manual</button></div>
@@ -206,7 +213,8 @@ async function renderHome() {
         musicProvider: v('musicProvider')?.value || d.musicProvider, music: v('music') ? v('music').checked : d.music, musicFromBrief: false,
         reuseBankVoices: v('reuse').checked, email,
         ...(v('accentMethod') ? { accentMethod: v('accentMethod').value, dialectReview: v('dialectReview').checked } : {}),
-        ...(v('radioStyle') ? { radioStyle: v('radioStyle').value, postProcessing: v('postProcessing').checked } : {}),
+        radioVoice: v('radioVoice')?.value || 'announcer', company: v('company').value.trim(),
+        sponsors: v('sponsors').value.split('\n').map((x) => x.trim()).filter(Boolean),
       };
       if (v('sfx')) { settings.sfx = v('sfx').checked; settings.sfxFromBrief = false; settings.sfxProvider = v('sfxProvider').value; }
       // If the user left the music/sfx boxes at their defaults, let their written request decide.
@@ -311,13 +319,15 @@ function renderDetail(el, key, d, m, reload) {
       <label>Performance</label><select id="b_int">${['restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${p.settings.intensity === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
       <div class="row"><label><input type="checkbox" id="b_music" ${p.settings.music ? 'checked' : ''}> Music</label>${p.kind === 'radio_play' ? `<label><input type="checkbox" id="b_sfx" ${p.settings.sfx ? 'checked' : ''}> Sound effects</label>` : ''}</div>
       <label>Other notes</label><textarea id="b_style">${esc(b.style_notes)}</textarea>
+      <label>Production company (announced at the opening)</label><input id="b_company" value="${esc(p.settings.company ?? 'The Columbia Players')}">
+      <label>Sponsors: one advertisement per line, read by the announcer (re-run Adapt the script to change the opening)</label><textarea id="b_sponsors">${esc((p.settings.sponsors || []).join('\n'))}</textarea>
       <div style="margin-top:10px"><button class="primary" id="save">Save</button></div>`;
     el.querySelector('#save').onclick = (e) => act(e.target, async () => {
       const v = (i) => el.querySelector(`#${i}`);
       await api(`/projects/${pid}`, { method: 'PATCH', body: {
         title: v('b_title').value,
         brief: { title: v('b_title').value, author: v('b_author').value, search_query: v('b_q').value, edit_instructions: v('b_edits').value.split('\n').map((x) => x.trim()).filter(Boolean), style_notes: v('b_style').value },
-        settings: { intensity: v('b_int').value, music: v('b_music').checked, ...(v('b_sfx') ? { sfx: v('b_sfx').checked } : {}) },
+        settings: { intensity: v('b_int').value, music: v('b_music').checked, ...(v('b_sfx') ? { sfx: v('b_sfx').checked } : {}), company: v('b_company').value.trim(), sponsors: v('b_sponsors').value.split('\n').map((x) => x.trim()).filter(Boolean) },
       } });
       reload();
     }, 'Saved');

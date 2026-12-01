@@ -27,6 +27,7 @@ import * as gen from '../providers/gen.js';
 import { chunk } from '../sources.js';
 import { phonemeSupport } from '../providers/voices.js';
 import { narratorName } from './prompts.js';
+import { isAnnouncer, ANNOUNCER_BRIEF, ANNOUNCER_ACCENT } from './broadcast.js';
 
 export const METHODS = {
   coached_sts: 'Coached human performance converted with speech-to-speech (most accurate)',
@@ -118,6 +119,8 @@ export function chooseMethod(settings = {}, spec) {
 
 // The accent a character is voiced with, from the spec and the chosen method.
 export function accentFor(dialect, name) {
+  // The announcer is outside the play and its period: a 1930s–40s radio voice.
+  if (isAnnouncer(name)) return { tier: 'announcer', sex: 'male', description: ANNOUNCER_BRIEF, tag: ANNOUNCER_ACCENT };
   if (!dialect?.tiers?.length) return null;
   const key = (dialect.cast_key || []).find((c) => c.character.toLowerCase() === String(name || '').toLowerCase());
   const tier = dialect.tiers.find((t) => t.id === key?.tier) || dialect.tiers[0];
@@ -138,7 +141,8 @@ export async function runDialect({ project, progress, log }) {
   if (project.settings?.dialectReview) await q(`UPDATE steps SET mode='manual' WHERE project_id=$1 AND key='dialect'`, [project.id]);
   const speakers = await many(`SELECT params->>'character_name' AS name, count(*)::int AS n,
                                       (array_agg(text ORDER BY seq))[1:3] AS sample FROM clips
-                               WHERE project_id=$1 AND track='voice' GROUP BY 1 ORDER BY 2 DESC`, [project.id]);
+                               WHERE project_id=$1 AND track='voice' GROUP BY 1 ORDER BY 2 DESC`, [project.id])
+    .then((rows) => rows.filter((r) => !isAnnouncer(r.name))); // the announcer is outside the play's period
 
   // The work's own rhymes: the strongest evidence, read from the whole text.
   await progress(0.03, 'Reading the play\'s own rhymes');
@@ -179,7 +183,7 @@ export async function runDialect({ project, progress, log }) {
   // Step 3: annotate every spoken line, word by word, with the adopted features.
   const adopted = spec.features.filter((f) => f.decision === 'adopt');
   const tierOf = new Map(spec.cast_key.map((c) => [c.character.toLowerCase(), c.tier]));
-  const lines = await many(`SELECT id, seq, text, params->>'character_name' AS name FROM clips WHERE project_id=$1 AND track='voice' AND text <> '' ORDER BY seq`, [project.id]);
+  const lines = (await many(`SELECT id, seq, text, params->>'character_name' AS name FROM clips WHERE project_id=$1 AND track='voice' AND text <> '' ORDER BY seq`, [project.id])).filter((l) => !isAnnouncer(l.name));
   let annotatedWords = 0, annotatedLines = 0;
   const BATCH = 25;
   for (let i = 0; i < lines.length; i += BATCH) {

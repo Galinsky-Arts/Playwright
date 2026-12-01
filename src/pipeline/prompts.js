@@ -1,3 +1,4 @@
+import { RADIO_TONE } from './broadcast.js';
 // Prompts and output schemas for the language-model steps.
 
 // Every level is acted by expert stage actors reciting a play: a sustained, truthful
@@ -144,6 +145,7 @@ Rules:
 - Stage directions become sound effects, a short narrator line, or delivery notes — never read stage directions aloud verbatim. Use the narrator sparingly: an opening introduction, scene settings, and only what a listener cannot infer.
 - Give every speech ONE short "direction" for the whole speech, and an "emotion", following the delivery guidance in the request. Keep each character's feeling continuous from their previous speech unless the scene gives a reason to change it. Never put a different direction on part of a speech.
 - Every "scene" cue names the acoustic "space" the scene happens in (where the characters physically are). All voices in a scene share it. Only a voice that is genuinely somewhere else (a god speaking from the heavens, a voice from below, a voice through a door, a letter read in the mind) gets its own "space" on that line; otherwise leave the line's space "".
+- Do not write the broadcast announcement (production company, "presents", sponsors): the Announcer's opening and closing are added automatically right after the opening theme and before the closing theme. The narrator's own introduction follows the announcer.
 - Use the cast-list name for every character on it (match exactly). A speaking character missing from the cast list keeps their own name from the speech heading (never reassign their lines to someone else). All narration is spoken by the narrator named in the request, as a "narration" cue with that exact name.
 - Music is brief and tied to the story: an opening "theme" of 10–15 s (the narrator starts speaking over its end), "transition" cues of 4–8 s between scenes, and "sting" cues of 2–4 s at real turning points. Do not write "bed" cues (no music under dialogue) unless the client asked for underscore. Each music prompt describes what is happening in the story at that moment and the feeling it needs, and names only instruments that existed in the work's period and place (for example harpsichord, string quartet, fife and drum, church organ, lute), played acoustically. Never call for electronic sounds, synthesizers, drum kits, pop, jazz, bossa nova, lounge, ambient or film-trailer styles.
 - Sound effects only where a listener will recognise the sound at once and it matters to the scene (a door slammed, a sword drawn, rain on a window, a crowd roaring). Skip subtle sounds that cannot be told apart in audio (a page turned in a quiet room, a dry cough). Write the prompt as the sound itself, short and concrete ("heavy oak door slams shut in a stone hall"), with its length in "seconds" (1–6 for an effect). "placement": foreground for an effect that plays between lines; background only for continuous ambience that sets a place (rain, wind, a crowd, a battlefield), 15–30 s, which is looped under the scene.
@@ -236,13 +238,19 @@ export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, rese
   const era = !spec && research.era_accent ? `Accent and era (shared by the whole cast): ${research.era_accent}. ` : '';
   const real = !spec && prof.real_voice ? `Based on the real voice: ${prof.real_voice}. ` : '';
   const authorNarrator = isNarrator && !/^(narrator|announcer)$/i.test(name);
+  // The golden-age radio sound lives in the voice (there is no post-processing): the
+  // announcer always has it; every character has it when settings.radioVoice is 'all'.
+  const announcer = /^announcer$/i.test(name);
+  const radio = announcer || research.radioVoice === 'all';
   const acting = 'A brilliant classical stage actor with an expressive, flexible voice that carries real emotion (anger, scorn, fear, grief, triumph), speaking naturally by the sense of the words, never sing-song.';
   const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.'
     : authorNarrator ? `${name} in person, the author, introducing and guiding the listener through their own work like the host of a golden-age radio drama: close to the microphone, intimate, warm and poised, with an expert actor's command of the words.`
+    : announcer ? ''
     : isNarrator ? 'A classic golden-age radio-drama narrator: resonant, warm, intimate, crisp diction.'
     : `${acting}${spec ? '' : ` ${prof.dramatic_voice || intensityNote(intensity)}`}`;
   // The character's own voice and accent come first, so the limit never cuts them.
-  return `Character: ${name} in "${work}". ${base.trim()} ${style} ${real}${base.includes('Accent:') ? '' : era}Dry, clean studio recording with no reverb or background noise.`.slice(0, 1990);
+  const tone = radio ? (base.includes('1930s–1940s network radio') ? 'No reverb or background noise.' : `${RADIO_TONE} No reverb or background noise.`) : 'Dry, clean studio recording with no reverb or background noise.';
+  return `Character: ${name} in "${work}". ${base.trim()} ${style} ${real}${base.includes('Accent:') || announcer ? '' : era}${tone}`.slice(0, 1990);
 }
 
 export function previewLine(name, research, p) {

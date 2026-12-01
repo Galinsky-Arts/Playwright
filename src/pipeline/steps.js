@@ -11,6 +11,7 @@ import { deliver } from './deliver.js';
 import * as P from './prompts.js';
 import { writeWork } from '../methods.js';
 import { runDialect, accentFor } from './dialect.js';
+import { withFrame, isAnnouncer, ANNOUNCER, ANNOUNCER_BRIEF, ANNOUNCER_ACCENT, DEFAULT_COMPANY, DEFAULT_SPONSORS } from './broadcast.js';
 
 export const STEP_DEFS = {
   brief: { label: 'Understand the request', help: 'Reads your instructions: which work, what to cut or change, how dramatic, music and effects.' },
@@ -24,8 +25,8 @@ export const STEP_DEFS = {
   perform: { label: 'Record the performance', help: 'Generates every spoken line with its assigned voice and direction.', tracks: ['voice'] },
   sfx: { label: 'Sound effects', help: 'Generates the sound effects the script calls for.', tracks: ['sfx'] },
   music: { label: 'Music', help: 'Composes the theme, scene transitions and underscore beds.', tracks: ['music'] },
-  mix: { label: 'Mix', help: 'Evens out every clip\'s level, crossfades clip edges, puts each scene\'s voices in the same room (shared reverb and echo), places everything on the timeline and ducks the music under speech.' },
-  master: { label: 'Master', help: 'Masters the whole mix, music included, like a music release: EQ, compression, a true-peak limiter and loudness normalised to -16 LUFS.' },
+  mix: { label: 'Mix', help: 'Places every clip on the timeline exactly as generated, each at its studio row\'s pan and volume. No post-processing.' },
+  master: { label: 'Export', help: 'Encodes the finished file. No mastering or other post-processing.' },
   deliver: { label: 'Deliver', help: 'Emails you the finished file and a link to the studio.' },
 };
 
@@ -54,9 +55,14 @@ export function defaultSettings(kind) {
     // How the period accent is voiced (see src/pipeline/dialect.js): auto picks the most
     // accurate method the voice engine supports, else the closest British accent.
     accentMethod: 'auto',
-    // Radio plays sound like golden-age radio: shared rooms, leveling, music ducked
-    // under speech and a warm broadcast-era master.
-    ...(kind === 'radio_play' ? { radioStyle: 'golden_age', postProcessing: true } : {}),
+    // No post-processing: clips are mixed exactly as generated (each studio row panned).
+    // The golden-age radio sound is designed into the voices instead: the announcer by
+    // default ('announcer'), or every character ('all'), or none ('none').
+    postProcessing: false,
+    radioVoice: 'announcer',
+    // The broadcast frame: the announcer opens and closes with the company and sponsors.
+    company: DEFAULT_COMPANY,
+    sponsors: DEFAULT_SPONSORS,
   };
 }
 
@@ -257,7 +263,7 @@ export function mergeSpeeches(cues) {
   for (const c of cues) {
     const prev = out[out.length - 1];
     const speech = (x) => x && (x.type === 'line' || x.type === 'narration') && x.text;
-    if (speech(c) && speech(prev) && prev.type === c.type && (prev.character || '') === (c.character || '') && !c.overlap_prev
+    if (speech(c) && speech(prev) && prev.type === c.type && (prev.character || '') === (c.character || '') && !!prev.announcer === !!c.announcer && !c.overlap_prev
         && (prev.text.length + c.text.length) < 3000) {
       prev.text = `${prev.text.trim()} ${c.text.trim()}`;
       if (!prev.direction && c.direction) prev.direction = c.direction;
@@ -272,7 +278,7 @@ export function mergeSpeeches(cues) {
 
 async function writeCues(project, rawCues) {
   // No music under dialogue unless the production asks for underscore.
-  const cues = mergeSpeeches(rawCues).filter((c) => !(c.type === 'music' && c.role === 'bed' && !project.settings?.musicBeds));
+  const cues = mergeSpeeches(withFrame(rawCues, project)).filter((c) => !(c.type === 'music' && c.role === 'bed' && !project.settings?.musicBeds));
   const narrator = P.narratorName(project);
   await q('DELETE FROM clips WHERE project_id=$1', [project.id]);
   let scene = 0, sceneTitle = '', sceneSpace = '';
@@ -288,7 +294,7 @@ async function writeCues(project, rawCues) {
     const track = c.type === 'sfx' ? 'sfx' : c.type === 'music' ? 'music' : 'voice';
     const kind = c.type === 'music' ? 'music' : c.type === 'sfx' ? (c.placement === 'background' ? 'ambience' : 'sfx') : c.type;
     const params = {
-      character_name: c.type === 'narration' && (!c.character || /^(narrator|announcer)$/i.test(c.character)) ? narrator : c.character || null,
+      character_name: c.announcer ? ANNOUNCER : c.type === 'narration' && (!c.character || /^(narrator|announcer)$/i.test(c.character)) ? narrator : c.character || null,
       role: c.role, seconds: c.seconds, placement: c.placement, nonverbal: c.nonverbal,
       pause_before_ms: c.pause_before_ms, pause_after_ms: c.pause_after_ms, speed: c.speed, pitch: c.pitch, overlap_prev: c.overlap_prev,
       // Acoustic space: the scene's room, unless this voice is somewhere else (a god above, a voice below).
@@ -322,17 +328,18 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
   // character's accent comes from the Speech & dialect specification (one accent per
   // speech tier, identical word for word), so the cast sounds like one time and place.
   const dialect = research.dialect;
-  if (project.kind !== 'audiobook' && needVoice.length) {
+  const planned = needVoice.filter((x) => !isAnnouncer(x.name));
+  if (project.kind !== 'audiobook' && planned.length) {
     await progress(0.01, 'Planning a cast of clearly different voices');
     const plan = await gen.structured({
       system: 'You are the casting director of a radio drama company. A listener has only the voice to tell characters apart, so every voice must be unmistakably different from every other by its VOICE: sex where the text allows it, age, pitch register (bass, baritone, tenor, alto, soprano), timbre (gravelly, reedy, velvety, nasal, breathy, bright), weight and pace. Never use accent to tell characters apart: the accent of each character is fixed by the production\'s dialect specification and is given to you; do not change or embellish it. Never describe a rhythm, metre, cadence or pitch pattern (no "measured", "lilting", "sing-song", "rising and falling"): the speech melody must follow the sense of the words like a fine stage actor\'s.',
       prompt: `Work: "${work}". Period and place: ${research.period || ''}.\n` +
-        `Characters who need a voice now (each with the accent the specification fixes):\n${needVoice.map((x) => { const pr = profiles.get(String(x.name || '').toLowerCase()) || {}; const a = accentFor(dialect, x.name); return `- ${x.name} (${x.n} speeches): ${[pr.description, a?.person?.real_person && `really ${a.person.real_person}, age ${a.person.age_at_date}`, (a?.sex && a.sex !== 'unknown' ? a.sex : pr.gender), pr.age, pr.dramatic_voice && `temperament: ${pr.dramatic_voice}`].filter(Boolean).join('; ')}. ACCENT (fixed): ${a?.description || research.era_accent || 'as the period requires'}`; }).join('\n')}\n` +
+        `Characters who need a voice now (each with the accent the specification fixes):\n${planned.map((x) => { const pr = profiles.get(String(x.name || '').toLowerCase()) || {}; const a = accentFor(dialect, x.name); return `- ${x.name} (${x.n} speeches): ${[pr.description, a?.person?.real_person && `really ${a.person.real_person}, age ${a.person.age_at_date}`, (a?.sex && a.sex !== 'unknown' ? a.sex : pr.gender), pr.age, pr.dramatic_voice && `temperament: ${pr.dramatic_voice}`].filter(Boolean).join('; ')}. ACCENT (fixed): ${a?.description || research.era_accent || 'as the period requires'}`; }).join('\n')}\n` +
         `${existing.size ? `Voices already cast in this play (stay clearly different from these):\n${[...existing.values()].filter((c) => c.voice_id).map((c) => `- ${c.name}: ${(c.voice_brief || c.voice_description || '').slice(0, 300)}`).join('\n')}\n` : ''}` +
         `For each character who needs a voice give voice_brief: 3–4 sentences for a voice designer, beginning "An adult man of about N" / "An adult woman of about N" (or "A boy of about N" only if the character truly is a child), with the age in years. Never use "young", "youthful" or "boyish" alone: a voice designer hears a child; write "a man of about 24, full adult voice". Then register, timbre, weight, pace, and how the voice carries emotion (it must be able to act: anger, contempt, fear, grief, triumph). Do not mention accent or rhythm in it.`,
       schema: { type: 'object', properties: { voices: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, voice_brief: { type: 'string' } }, required: ['name', 'voice_brief'] } } }, required: ['voices'] },
       operation: 'cast_plan', maxTokens: 32000,
-      fake: () => ({ voices: needVoice.map((x, k) => ({ name: x.name, voice_brief: `Test voice ${k}` })) }),
+      fake: () => ({ voices: planned.map((x, k) => ({ name: x.name, voice_brief: `Test voice ${k}` })) }),
     }).catch((e) => { log(`Casting plan skipped: ${e.message}`); return { voices: [] }; });
     for (const v of plan.voices || []) {
       const key = String(v.name).toLowerCase();
@@ -345,7 +352,9 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     const name = speakers[i].name || 'Narrator';
     await progress(i / speakers.length, `Casting ${name}`);
     const isNarrator = /^(narrator|announcer)$/i.test(name) || name.toLowerCase() === P.narratorName(project).toLowerCase();
-    const prof = profiles.get(name.toLowerCase()) || [...profiles.values()].find((p) => (p.aliases || []).some((a) => a.toLowerCase() === name.toLowerCase())) || {};
+    // The announcer stands outside the play: a golden-age network radio voice, always.
+    const prof = isAnnouncer(name) ? { name, gender: 'male', description: 'The golden-age radio announcer who opens and closes the broadcast', voice_brief: ANNOUNCER_BRIEF, accent_tag: ANNOUNCER_ACCENT, announcer: true }
+      : profiles.get(name.toLowerCase()) || [...profiles.values()].find((p) => (p.aliases || []).some((a) => a.toLowerCase() === name.toLowerCase())) || {};
     let ch = await one('SELECT * FROM characters WHERE lower(work)=lower($1) AND lower(name)=lower($2)', [work, name]);
     if (!ch) {
       ch = await one(`INSERT INTO characters (name, work, description, voice_brief) VALUES ($1,$2,$3,$4) RETURNING *`,
@@ -371,7 +380,7 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
 async function designCharacterVoice({ project, ch, name, prof, isNarrator, log, progress }) {
   const s = project.settings; const research = project.research || {};
   const work = project.plan.brief?.title || project.title;
-  const brief = P.voiceDesignBrief({ name, work, prof, intensity: s.intensity, isNarrator, research, kind: project.kind });
+  const brief = P.voiceDesignBrief({ name, work, prof, intensity: s.intensity, isNarrator, research: { ...research, radioVoice: s.radioVoice }, kind: project.kind });
   // About three minutes of reference speech, written for this character, so the
   // provider learns the voice and accent thoroughly.
   await progress(`Writing a three-minute reference reading for ${name}`);
