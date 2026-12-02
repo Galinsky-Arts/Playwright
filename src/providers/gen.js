@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { record, guard, PRICES } from '../costs.js';
+import { isFree, isQuotaError } from './freevoices.js';
 
 const fake = () => config.fakeProviders;
 
@@ -59,6 +60,19 @@ export async function designVoice(provider, args) {
 }
 export async function speak(voice, line) {
   if (fake()) return fakeAudio(Math.min(8, 0.6 + line.text.split(/\s+/).length * 0.33), 180 + (Number(voice.id || 1) * 37) % 300);
+  // Free providers: no money, but every character counts against the free allowance.
+  if (isFree(voice.provider)) {
+    const tier = await import('../freetier.js');
+    try {
+      const r = await voices.speak(voice, line);
+      await tier.recordUse(voice.provider, r.chars, 'speech', { voice: voice.name });
+      return r;
+    } catch (e) {
+      if (!isQuotaError(e)) throw e;
+      await tier.markExhausted(voice.provider, e.message);
+      throw Object.assign(new Error(`The free allowance for ${voice.provider} is used up (${e.message.slice(0, 160)}). Run the Perform step again: characters on it are recast with another free provider.`), { permanent: true });
+    }
+  }
   const sentText = voices.textSentTo(voice, line);
   const price = speechPrice(voice.provider, sentText, voices.speechModel(voice.provider));
   await guard(price.usd);

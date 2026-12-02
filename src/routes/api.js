@@ -490,6 +490,12 @@ api.get('/projects/:id/costs', wrap(async (req, res) => {
   res.json({ total: tot, budget: p?.budget ? Number(p.budget) : null, byProvider, byStep, byOperation: byOp, recent });
 }));
 
+// Free speech allowances: what each free provider allows, has used and has left.
+api.get('/free-tier', wrap(async (req, res) => {
+  const { status } = await import('../freetier.js');
+  res.json(await status());
+}));
+
 api.get('/costs', wrap(async (req, res) => {
   const [projects, byProvider, unassigned] = await Promise.all([
     many(`SELECT p.id, p.title, p.kind, p.status, (p.settings->>'budgetUsd') AS budget, COALESCE(sum(c.usd),0)::float AS usd, count(c.id)::int AS calls

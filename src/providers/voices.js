@@ -3,6 +3,7 @@
 import { config } from '../config.js';
 import { fetchJson, fetchBuffer } from './http.js';
 import { runFal, audioUrl } from './fal.js';
+import * as FV from './freevoices.js';
 
 export const VOICE_PROVIDERS = {
   minimax: { label: 'MiniMax Speech', design: true, clone: true, stock: true, needs: 'MINIMAX_API_KEY' },
@@ -11,11 +12,16 @@ export const VOICE_PROVIDERS = {
   fal_elevenlabs: { label: 'ElevenLabs via fal.ai', design: true, clone: false, stock: true, needs: 'FAL_KEY' },
   // You generate the lines yourself in the Fish Audio app (on your plan credits) and upload the audio.
   fish_app: { label: 'Fish Audio app (your plan credits; you generate and upload)', design: true, clone: false, stock: false, manual: true, needs: '' },
+  // Every free provider below, used until their free allowances run out (src/freetier.js).
+  free_pool: { label: 'Free voices (every free allowance, best first)', design: true, clone: false, stock: false, free: true, needs: 'a key for at least one free provider' },
+  ...Object.fromEntries(Object.entries(FV.FREE_VOICE_PROVIDERS).map(([k, d]) => [k, { label: d.label, design: false, clone: false, stock: true, free: true, needs: [d.key, ...(d.needsAlso || [])].join(' + ') }])),
 };
 export const isManual = (provider) => !!VOICE_PROVIDERS[provider]?.manual;
 
 export function available(provider) {
   if (config.fakeProviders || provider === 'fish_app') return true;
+  if (provider === 'free_pool') return Object.keys(FV.FREE_VOICE_PROVIDERS).some(FV.hasKey);
+  if (FV.isFree(provider)) return FV.hasKey(provider);
   return { minimax: !!config.minimaxKey, fish: !!config.fishKey, elevenlabs: !!config.elevenKey, fal_elevenlabs: !!config.falKey }[provider] || false;
 }
 
@@ -185,6 +191,10 @@ async function fishCreateModel(name, description, files, text) {
 
 // ---------- stock / library voices ----------
 export async function listStock(provider, query = '') {
+  if (FV.isFree(provider)) {
+    return (await FV.voices(provider)).map((v) => ({ id: v.id, name: v.name, description: [v.gender, v.accent, v.description].filter(Boolean).join(', ') }))
+      .filter((v) => !query || `${v.name} ${v.description}`.toLowerCase().includes(query.toLowerCase()));
+  }
   if (provider === 'minimax') {
     const j = mmCheck(await fetchJson(`${config.minimaxBase}/v1/get_voice`, { method: 'POST', headers: mmHeaders(), body: JSON.stringify({ voice_type: 'all' }) }, 'MiniMax voices'), 'MiniMax voices');
     const all = [...(j.system_voice || []), ...(j.voice_generation || []), ...(j.voice_cloning || [])];
@@ -243,6 +253,7 @@ export function phonemeSupport(provider) {
   if (provider === 'fish') return { label: 'Fish Audio Drama 3', ipa: false, note: 'no documented IPA or phoneme input for English' };
   if (provider === 'minimax') return { label: 'MiniMax Speech', ipa: false, note: 'no documented IPA input for English' };
   if (provider === 'fal_elevenlabs') return { label: 'ElevenLabs v3 via fal.ai', ipa: false, note: 'eleven_v3 has no phoneme tags' };
+  if (FV.isFree(provider) && FV.FREE_VOICE_PROVIDERS[provider].ssml) return { label: FV.FREE_VOICE_PROVIDERS[provider].label.split(' (')[0], ipa: true, note: 'SSML <phoneme alphabet="ipa"> tags' };
   return { label: provider || 'this engine', ipa: false, note: 'no phoneme input' };
 }
 
@@ -263,6 +274,7 @@ export function withPhonemes(text, pron = []) {
 
 // The exact text a provider is sent (direction as a bracket cue where supported).
 export function textSentTo(voice, line) {
+  if (FV.isFree(voice.provider)) return FV.sentText(voice.provider, line);
   const words = prose(line.text);
   if (voice.provider === 'minimax') return line.params?.nonverbal ? `(${line.params.nonverbal}) ${words}` : words;
   if (voice.provider === 'elevenlabs' && line.pronMode === 'phoneme_tts' && line.params?.pron?.length && phonemeSupport('elevenlabs').ipa) {
@@ -292,6 +304,7 @@ export async function convertSpeech(voice, guideBuffer, filename = 'guide.mp3') 
 // line: { text, direction, emotion, params: { speed, pitch, volume } }
 export async function speak(voice, line) {
   if (voice.provider === 'fish_app') throw Object.assign(new Error('This voice is generated in the Fish Audio app: download the script, generate it there, then upload the audio.'), { permanent: true });
+  if (FV.isFree(voice.provider)) return FV.speak(voice.provider, voice.provider_voice_id, { ...line, params: { ...(voice.settings || {}), ...(line.params || {}) } });
   const s = { ...(voice.settings || {}), ...(line.params || {}) };
   const text = line.text;
   if (voice.provider === 'minimax') {
