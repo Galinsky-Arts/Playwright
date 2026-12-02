@@ -366,13 +366,13 @@ export async function renderStudio(root, projectId) {
   async function reloadClips() {
     clips = await api(`/projects/${projectId}/clips`);
     drawTimeline(); drawScript();
-    const busy = clips.filter((c) => ['pending', 'generating'].includes(c.status)).length;
+    const busy = clips.filter((c) => ['pending', 'generating', 'waiting_worker'].includes(c.status)).length;
     const failed = clips.filter((c) => c.status === 'failed').length;
     $('#status').textContent = `${clips.length} clips${busy ? ` · ${busy} generating` : ''}${failed ? ` · ${failed} failed` : ''}`;
   }
   let lastBusySig = '';
   const poll = setInterval(async () => {
-    const sig = clips.filter((c) => ['pending', 'generating'].includes(c.status)).map((c) => c.id).join(',');
+    const sig = clips.filter((c) => ['pending', 'generating', 'waiting_worker'].includes(c.status)).map((c) => c.id).join(',');
     if (!sig && !lastBusySig) return;
     lastBusySig = sig;
     const fresh = await api(`/projects/${projectId}/clips`).catch(() => null);
@@ -382,7 +382,7 @@ export async function renderStudio(root, projectId) {
       const scroll = tl.scrollLeft; const focusInInsp = $('#insp').contains(document.activeElement);
       clips = fresh; drawTimeline(); drawScript(); tl.scrollLeft = scroll;
       if (selected && !focusInInsp) { const c = clips.find((x) => x.id === selected); if (c) drawInspector(c); }
-      lastBusySig = clips.filter((c) => ['pending', 'generating'].includes(c.status)).map((c) => c.id).join(',');
+      lastBusySig = clips.filter((c) => ['pending', 'generating', 'waiting_worker'].includes(c.status)).map((c) => c.id).join(',');
     }
   }, 3000);
 

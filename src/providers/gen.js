@@ -56,6 +56,22 @@ const providerName = (p) => (p.startsWith('fal') ? 'fal' : p.startsWith('minimax
 
 export async function designVoice(provider, args) {
   if (provider === 'fish_app') return voices.design(provider, args);
+  // GPU voices: Chatterbox and Dia speak in the voice of a reference recording, designed once
+  // here with a design provider (paid once per voice; every line after is free). Orpheus has
+  // built-in voices only.
+  const gpu = await import('../gpuvoices.js');
+  if (gpu.isGpu(provider)) {
+    if (provider === 'orpheus') return { providerVoiceId: gpu.makeSpec({ name: gpu.orpheusVoice(args.description) }), sample: null, sampleExt: 'wav', stock: true };
+    const refProvider = gpu.referenceProvider(voices.available);
+    if (!refProvider) throw Object.assign(new Error(`${provider} needs a reference voice, and no design provider (ElevenLabs, MiniMax, fal.ai or Fish Audio) has a key`), { permanent: true });
+    const d = await designVoice(refProvider, args);
+    if (!d.sample) throw new Error(`${refProvider} returned no sample to use as the reference voice`);
+    const { save } = await import('../storage.js');
+    const ref = await save('voices', d.sampleExt || 'mp3', d.sample);
+    // The words of the sample are known for MiniMax (its preview text) and Fish (the reading); Dia needs them, the worker transcribes otherwise.
+    const text = refProvider === 'minimax' ? String(args.previewText || '').slice(0, 200) : refProvider === 'fish' ? args.previewText : '';
+    return { providerVoiceId: gpu.makeSpec({ ref, ...(text ? { text } : {}), from: refProvider }), sample: d.sample, sampleExt: d.sampleExt || 'mp3' };
+  }
   if (fake()) { const a = await fakeAudio(2, 300); return { providerVoiceId: `fake-${Date.now()}`, sample: a.buffer, sampleExt: 'mp3' }; }
   const usd = designPrice(provider);
   await guard(usd);
@@ -65,7 +81,8 @@ export async function designVoice(provider, args) {
   return r;
 }
 export async function speak(voice, line) {
-  if (fake()) return fakeAudio(Math.min(8, 0.6 + line.text.split(/\s+/).length * 0.33), 180 + (Number(voice.id || 1) * 37) % 300);
+  // GPU voices always go to your worker, test mode included (the worker is local and free).
+  if (fake() && !voices.VOICE_PROVIDERS[voice.provider]?.gpu) return fakeAudio(Math.min(8, 0.6 + line.text.split(/\s+/).length * 0.33), 180 + (Number(voice.id || 1) * 37) % 300);
   const sentText = voices.textSentTo(voice, line);
   const price = speechPrice(voice.provider, sentText, voices.speechModel(voice.provider));
   await guard(price.usd);

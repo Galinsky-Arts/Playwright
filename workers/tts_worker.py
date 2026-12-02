@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Playwright GPU voice worker: Chatterbox, Dia and Orpheus.
+
+Asks the Playwright app for lines to speak, speaks them with an open voice model on this
+machine's GPU (or CPU, slowly), and sends the audio back. Run it wherever a GPU is free: a
+Kaggle or Colab notebook (see workers/README.md and workers/kaggle_worker.ipynb), or any
+machine with an NVIDIA card. Several workers can run at once; each line is claimed by one.
+
+Settings (environment variables):
+  PLAYWRIGHT_URL     the app's address, e.g. https://playwright-studio-bh66.onrender.com
+  TTS_WORKER_TOKEN   the same token as on the app's server (at least 24 characters)
+  ENGINES            which engines to run (default: chatterbox,dia,orpheus)
+  WORKER_NAME        a name for this worker (default: the machine's name)
+  KEEP_MODELS        1 keeps every loaded model in memory; by default only the engine in use
+                     stays loaded when the GPU has less than 24 GB
+  MAX_JOBS / MAX_MINUTES   stop after this many lines or minutes (default: run until stopped)
+"""
+import gc, io, json, os, random, socket, sys, tempfile, time, traceback
+
+import numpy as np
+import requests
+import soundfile as sf
+import torch
+
+URL = os.environ.get("PLAYWRIGHT_URL", "").rstrip("/")
+TOKEN = os.environ.get("TTS_WORKER_TOKEN", "")
+ENGINES = [e.strip() for e in os.environ.get("ENGINES", "chatterbox,dia,orpheus").split(",") if e.strip()]
+NAME = os.environ.get("WORKER_NAME") or socket.gethostname()
+MAX_JOBS = int(os.environ.get("MAX_JOBS", "0") or 0)
+MAX_MINUTES = float(os.environ.get("MAX_MINUTES", "0") or 0)
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+GPU_GB = torch.cuda.get_device_properties(0).total_memory / 1e9 if DEVICE == "cuda" else 0
+KEEP = os.environ.get("KEEP_MODELS") == "1" or GPU_GB >= 24
+H = {"Authorization": f"Bearer {TOKEN}"}
+TMP = tempfile.mkdtemp(prefix="pw-worker-")
+
+
+def say(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+# ------------------------------------------------------------------ models (loaded when first needed)
+models = {}
+
+
+def unload_others(keep):
+    if KEEP:
+        return
+    for k in [k for k in models if k != keep]:
+        say(f"unloading {k} to free memory")
+        del models[k]
+    gc.collect()
+    if DEVICE == "cuda":
+        torch.cuda.empty_cache()
+    else:
+        # On a CPU, freed model memory stays with the process unless it is handed back.
+        try:
+            import ctypes
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
+def chatterbox():
+    if "chatterbox" not in models:
+        unload_others("chatterbox")
+        from chatterbox.tts import ChatterboxTTS
+        say("loading Chatterbox")
+        models["chatterbox"] = ChatterboxTTS.from_pretrained(device=DEVICE)
+    return models["chatterbox"]
+
+
+def dia():
+    if "dia" not in models:
+        unload_others("dia")
+        from dia.model import Dia
+        say("loading Dia")
+        models["dia"] = Dia.from_pretrained("nari-labs/Dia-1.6B-0626", compute_dtype="float16" if DEVICE == "cuda" else "float32", device=torch.device(DEVICE))
+    return models["dia"]
+
+
+def orpheus():
+    if "orpheus" not in models:
+        unload_others("orpheus")
+        from transformers import AutoTokenizer, AutoModelForCausalLM
+        from snac import SNAC
+        say("loading Orpheus")
+        repo = os.environ.get("ORPHEUS_MODEL", "unsloth/orpheus-3b-0.1-ft")
+        tok = AutoTokenizer.from_pretrained(repo)
+        model = AutoModelForCausalLM.from_pretrained(repo, torch_dtype=torch.float16 if DEVICE == "cuda" else torch.bfloat16, low_cpu_mem_usage=True).to(DEVICE)
+        snac = SNAC.from_pretrained("hubertsiuzdak/snac_24khz").eval().to(DEVICE)
+        models["orpheus"] = (tok, model, snac)
+    return models["orpheus"]
+
+
+whisper_model = None
+
+
+def transcribe(path):
+    """Dia needs the words of its reference recording; when the app does not know them, hear them."""
+    global whisper_model
+    if whisper_model is None:
+        from faster_whisper import WhisperModel
+        whisper_model = WhisperModel("base.en", device=DEVICE, compute_type="float16" if DEVICE == "cuda" else "int8")
+    segs, _ = whisper_model.transcribe(path)
+    return " ".join(s.text.strip() for s in segs)
+
+
+# ------------------------------------------------------------------ references (cached on disk)
+refs = {}
+
+
+def reference(voice):
+    key = voice.get("ref")
+    if not key:
+        raise RuntimeError("this voice has no reference recording")
+    if key not in refs:
+        r = requests.get(URL + voice["ref_url"], headers=H, timeout=120)
+        r.raise_for_status()
+        raw = os.path.join(TMP, f"ref-{len(refs)}{os.path.splitext(key)[1] or '.mp3'}")
+        with open(raw, "wb") as f:
+            f.write(r.content)
+        # Models take a mono WAV; the first 12 seconds are enough for the voice.
+        wav = raw + ".wav"
+        os.system(f"ffmpeg -v error -y -i '{raw}' -t 12 -ac 1 -ar 24000 '{wav}'")
+        refs[key] = {"path": wav if os.path.exists(wav) else raw, "text": voice.get("text") or ""}
+    return refs[key]
+
+
+# ------------------------------------------------------------------ speaking
+# Chatterbox has no text directions; its "exaggeration" carries the emotion (and a lower
+# cfg_weight keeps the pace natural when it is high).
+EXAGGERATION = {"angry": 0.85, "fearful": 0.8, "surprised": 0.75, "disgusted": 0.7, "sad": 0.6, "happy": 0.6, "neutral": 0.5, "": 0.5}
+# Orpheus and Dia take sounds written into the text.
+SOUNDS = {"laugh": ("<laugh>", "(laughs)"), "chuckle": ("<chuckle>", "(chuckles)"), "sigh": ("<sigh>", "(sighs)"), "gasp": ("<gasp>", "(gasps)"),
+          "groan": ("<groan>", "(groans)"), "cough": ("<cough>", "(coughs)"), "sniff": ("<sniffle>", "(sniffs)"), "yawn": ("<yawn>", "(yawns)")}
+
+
+def sound_tag(nonverbal, which):
+    n = (nonverbal or "").lower()
+    for k, tags in SOUNDS.items():
+        if k in n:
+            return tags[which] + " "
+    return ""
+
+
+def speak_chatterbox(voice, line):
+    m = chatterbox()
+    ex = EXAGGERATION.get(line.get("emotion") or "", 0.5)
+    wav = m.generate(line["text"], audio_prompt_path=reference(voice)["path"], exaggeration=ex, cfg_weight=0.3 if ex > 0.6 else 0.5)
+    return wav.squeeze().cpu().numpy(), m.sr
+
+
+def speak_dia(voice, line):
+    m = dia()
+    ref = reference(voice)
+    if not ref["text"]:
+        ref["text"] = transcribe(ref["path"])
+    text = f"[S1] {sound_tag(line.get('nonverbal'), 1)}{line['text']}"
+    # About 86 audio tokens a second. Dia's limit counts the reference recording too, so its
+    # length is added to generous room for the new line (a slow delivery included).
+    words = len(line["text"].split())
+    ref_tokens = int(sf.info(ref["path"]).duration * 86) + 20
+    out = m.generate(f"[S1] {ref['text']} " + text, audio_prompt=ref["path"], use_torch_compile=False, cfg_scale=3.0, temperature=1.2, top_p=0.95,
+                     cfg_filter_top_k=45, max_tokens=ref_tokens + min(3072, int(words * 0.55 * 86) + 250))
+    return np.asarray(out, dtype=np.float32), 44100
+
+
+def speak_orpheus(voice, line):
+    tok, model, snac = orpheus()
+    name = voice.get("name") or "tara"
+    prompt = f"{name}: {sound_tag(line.get('nonverbal'), 0)}{line['text']}"
+    ids = tok(prompt, return_tensors="pt").input_ids
+    ids = torch.cat([torch.tensor([[128259]]), ids, torch.tensor([[128009, 128260]])], dim=1).to(DEVICE)
+    words = len(line["text"].split())
+    with torch.no_grad():
+        out = model.generate(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=min(4000, int(words * 0.55 * 86) + 300), do_sample=True,
+                             temperature=0.6, top_p=0.95, repetition_penalty=1.1, eos_token_id=128258)
+    row = out[0].cpu()
+    starts = (row == 128257).nonzero()
+    row = row[starts[-1].item() + 1:] if len(starts) else row
+    row = row[row != 128258]
+    row = row[: (len(row) // 7) * 7]
+    c = [int(x) - 128266 for x in row]
+    if not c:
+        raise RuntimeError("Orpheus produced no audio")
+    l1, l2, l3 = [], [], []
+    for i in range(len(c) // 7):
+        l1.append(c[7 * i]); l2.append(c[7 * i + 1] - 4096); l3.append(c[7 * i + 2] - 2 * 4096); l3.append(c[7 * i + 3] - 3 * 4096)
+        l2.append(c[7 * i + 4] - 4 * 4096); l3.append(c[7 * i + 5] - 5 * 4096); l3.append(c[7 * i + 6] - 6 * 4096)
+    codes = [torch.tensor(l).unsqueeze(0).to(DEVICE) for l in (l1, l2, l3)]
+    with torch.no_grad():
+        audio = snac.decode(codes)
+    return audio.float().squeeze().cpu().numpy(), 24000
+
+
+SPEAK = {"chatterbox": speak_chatterbox, "dia": speak_dia, "orpheus": speak_orpheus}
+
+
+# Each model makes about 30-40 seconds at most per request, so a long line (a narrator's
+# paragraph) is spoken sentence by sentence and joined with short pauses.
+def pieces(text, size=300):
+    import re
+    out, cur = [], ""
+    for sent in re.findall(r"[^.!?;:]+[.!?;:]+[\"')\]]*\s*|[^.!?;:]+$", text) or [text]:
+        if len(cur) + len(sent) > size and cur:
+            out.append(cur.strip()); cur = ""
+        cur += sent
+    if cur.strip():
+        out.append(cur.strip())
+    return out or [text]
+
+
+def speak_line(engine, voice, line):
+    parts, sr = [], None
+    for i, p in enumerate(pieces(line["text"])):
+        # Only the first piece keeps a sound such as a laugh or gasp.
+        audio, sr = SPEAK[engine](voice, {**line, "text": p, "nonverbal": line.get("nonverbal") if i == 0 else ""})
+        parts.append(np.asarray(audio, dtype=np.float32).reshape(-1))
+    if len(parts) == 1:
+        return parts[0], sr
+    gap = np.zeros(int(sr * 0.18), dtype=np.float32)
+    return np.concatenate([x for p in parts for x in (p, gap)][:-1]), sr
+
+
+# ------------------------------------------------------------------ the loop
+def post(path, **kw):
+    for i in range(5):
+        try:
+            r = requests.post(URL + path, headers=H, timeout=180, **kw)
+            if r.status_code < 500:
+                return r
+        except requests.RequestException as e:
+            say("network error, retrying:", e)
+        time.sleep(3 * (i + 1))
+    raise RuntimeError(f"could not reach {URL}{path}")
+
+
+def main():
+    if not URL or len(TOKEN) < 24:
+        sys.exit("Set PLAYWRIGHT_URL and TTS_WORKER_TOKEN (the same token as on the app's server).")
+    say(f"worker {NAME} on {DEVICE}{f' ({GPU_GB:.0f} GB)' if GPU_GB else ''}, engines: {', '.join(ENGINES)}, app: {URL}")
+    done, started, idle = 0, time.time(), 2
+    while True:
+        if MAX_JOBS and done >= MAX_JOBS or MAX_MINUTES and time.time() - started > MAX_MINUTES * 60:
+            say(f"stopping after {done} lines"); return
+        r = post("/worker/claim", json={"engines": ENGINES, "worker": NAME})
+        if r.status_code == 401:
+            sys.exit(f"The app refused the token: {r.json().get('error')}")
+        job = r.json().get("job")
+        if not job:
+            time.sleep(idle); idle = min(20, idle * 1.5); continue
+        idle = 2
+        line = job["line"]
+        t = time.time()
+        try:
+            audio, sr = speak_line(job["engine"], job["voice"], line)
+            buf = io.BytesIO(); sf.write(buf, audio, sr, format="WAV"); buf.seek(0)
+            res = post(f"/worker/jobs/{job['id']}/result", files={"audio": ("line.wav", buf, "audio/wav")})
+            if res.status_code >= 400:
+                say("the app did not take the audio:", res.text[:300])
+            done += 1
+            say(f"#{job['id']} {job['engine']} {len(audio) / sr:.1f}s in {time.time() - t:.0f}s: {line['text'][:60]}")
+        except Exception as e:
+            out_of_memory = "out of memory" in str(e).lower()
+            say(f"#{job['id']} failed: {e}"); traceback.print_exc()
+            if out_of_memory:
+                models.clear(); gc.collect(); torch.cuda.empty_cache() if DEVICE == "cuda" else None
+            post(f"/worker/jobs/{job['id']}/fail", json={"error": str(e)[:900], "retry": out_of_memory or "timed out" in str(e).lower()})
+            done += 1  # MAX_JOBS counts every line taken, spoken or not
+
+
+if __name__ == "__main__":
+    main()
