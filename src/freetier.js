@@ -12,7 +12,13 @@ import * as FV from './providers/freevoices.js';
 const MARGIN = Number(process.env.FREE_SAFETY_MARGIN || 0.9); // use at most 90% of each allowance
 const HEADROOM = 1.25; // a part is reserved at 125% of its length (retakes, voice-check samples)
 
-const periodStart = (period) => (period === 'month' ? `date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'` : `'-infinity'::timestamptz`);
+// When the current allowance period began, and when it renews, as SQL. Periods: 'month'
+// (calendar month, UTC), 'day' (UTC midnight), 'day_pt' (midnight Pacific, as Google's
+// daily quotas reset), 'once' (a one-time credit, never renews).
+const ZONE = { month: 'UTC', day: 'UTC', day_pt: 'America/Los_Angeles' };
+const UNIT = { month: 'month', day: 'day', day_pt: 'day' };
+const periodStart = (period) => (ZONE[period] ? `(date_trunc('${UNIT[period]}', now() AT TIME ZONE '${ZONE[period]}') AT TIME ZONE '${ZONE[period]}')` : `'-infinity'::timestamptz`);
+const periodEnd = (period) => (ZONE[period] ? `(date_trunc('${UNIT[period]}', now() AT TIME ZONE '${ZONE[period]}') + interval '1 ${UNIT[period]}') AT TIME ZONE '${ZONE[period]}'` : `'infinity'::timestamptz`);
 
 export async function used(provider) {
   const { period } = FV.allowanceOf(provider);
@@ -28,7 +34,7 @@ async function exhaustedUntil(provider) {
 
 export async function markExhausted(provider, reason) {
   const { period } = FV.allowanceOf(provider);
-  await q(`INSERT INTO free_tier_state (provider, until, reason, at) VALUES ($1, ${period === 'month' ? `date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + interval '1 month'` : `'infinity'`}, $2, now())
+  await q(`INSERT INTO free_tier_state (provider, until, reason, at) VALUES ($1, ${periodEnd(period)}, $2, now())
            ON CONFLICT (provider) DO UPDATE SET until=EXCLUDED.until, reason=EXCLUDED.reason, at=now()`, [provider, String(reason).slice(0, 500)]);
 }
 
@@ -44,8 +50,11 @@ export async function status() {
   const out = [];
   for (const p of Object.keys(FV.FREE_VOICE_PROVIDERS).sort((a, b) => FV.rankOf(a) - FV.rankOf(b))) {
     const d = FV.FREE_VOICE_PROVIDERS[p]; const a = FV.allowanceOf(p);
-    out.push({ provider: p, label: d.label, key: d.key, hasKey: FV.hasKey(p), verified: d.verified, limit: a.limit, period: a.period,
-      used: FV.hasKey(p) ? await used(p) : 0, remaining: await remaining(p), exhaustedUntil: await exhaustedUntil(p) });
+    const left = await remaining(p);
+    // JSON has no Infinity: an unlimited provider is sent as null ("unlimited").
+    out.push({ provider: p, label: d.label, key: [d.key, ...(d.needsAlso || [])].join(' + '), hasKey: FV.hasKey(p), verified: d.verified,
+      limit: Number.isFinite(a.limit) ? a.limit : null, period: a.period,
+      used: FV.hasKey(p) ? await used(p) : 0, remaining: Number.isFinite(left) ? left : null, exhaustedUntil: await exhaustedUntil(p) });
   }
   return out;
 }

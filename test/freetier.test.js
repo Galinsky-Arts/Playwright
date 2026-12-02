@@ -109,5 +109,41 @@ test('a provider that reports its allowance used up is skipped until it renews',
 
 test('with no free allowance left anywhere, casting stops with a clear message', { skip: skipDb }, async () => {
   await assert.rejects(tier.castFree({ name: 'Everyone', prof: {}, brief: 'x', need: 5_000_000, planned: {}, usedVoices: new Set() }), /No free voice provider has/);
-  await db.pool.end();
 });
+
+test('daily allowances count only today; a used-up daily allowance renews tomorrow', { skip: skipDb }, async () => {
+  FV.FREE_VOICE_PROVIDERS.test_day = { ...FV.FREE_VOICE_PROVIDERS.test_a, label: 'Test day', allowance: { limit: 1_000, period: 'day' }, key: 'TEST_DAY_KEY' };
+  process.env.TEST_DAY_KEY = 'x';
+  await db.q(`DELETE FROM costs WHERE provider='test_day'`);
+  await db.q(`INSERT INTO costs (provider, operation, units, unit, usd, created_at) VALUES ('test_day','speech',700,'characters',0, now() - interval '2 days')`);
+  await tier.recordUse('test_day', 300);
+  assert.equal(await tier.used('test_day'), 300);
+  await tier.markExhausted('test_day', '429 RESOURCE_EXHAUSTED');
+  const until = (await db.one(`SELECT until FROM free_tier_state WHERE provider='test_day'`)).until;
+  const hours = (until - Date.now()) / 3.6e6;
+  assert.ok(hours > 0 && hours <= 24, `renews within a day (${hours.toFixed(1)} h)`);
+  delete process.env.TEST_DAY_KEY;
+});
+
+test('an unlimited provider takes any part, after the limited ones, and shows as unlimited', { skip: skipDb }, async () => {
+  FV.FREE_VOICE_PROVIDERS.test_unlimited = { ...FV.FREE_VOICE_PROVIDERS.test_b, label: 'Test unlimited', allowance: { limit: Infinity, period: 'month' }, rank: 99, key: 'TEST_UNL_KEY' };
+  process.env.TEST_UNL_KEY = 'x';
+  const r = await tier.castFree({ name: 'Long narrator', prof: {}, brief: 'x', need: 50_000_000, planned: {}, usedVoices: new Set() });
+  assert.equal(r.provider, 'test_unlimited');
+  const s = (await tier.status()).find((x) => x.provider === 'test_unlimited');
+  assert.equal(s.limit, null); assert.equal(s.remaining, null);
+  assert.equal(JSON.parse(JSON.stringify(s)).limit, null);
+  delete process.env.TEST_UNL_KEY;
+});
+
+test('the Kokoro provider speaks through a running Kokoro server', { skip: !process.env.KOKORO_TEST_URL }, async () => {
+  process.env.KOKORO_URL = process.env.KOKORO_TEST_URL;
+  const vs = await FV.voices('kokoro');
+  assert.ok(vs.some((v) => v.id === 'bm_george' && v.gender === 'male' && v.accent === 'British'));
+  const r = await FV.speak('kokoro', 'bm_george', { text: 'Good evening. The play begins.', params: {} });
+  assert.equal(r.ext, 'mp3');
+  assert.ok(r.buffer.length > 5_000);
+  delete process.env.KOKORO_URL;
+});
+
+test('close the database', { skip: skipDb }, async () => { await db.pool.end(); });

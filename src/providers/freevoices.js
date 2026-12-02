@@ -31,6 +31,26 @@ function ssmlWithPhonemes(text, pron = []) {
 }
 const wantsPhonemes = (line) => line.pronMode === 'phoneme_tts' && line.params?.pron?.length;
 
+// 16-bit mono PCM (as Gemini returns it) wrapped as a WAV file.
+function pcmToWav(pcm, rate = 24000) {
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcm.length, 4); h.write('WAVE', 8); h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([h, pcm]);
+}
+
+// A free Hugging Face Space sleeps when idle and answers 502/503 while it wakes (a minute or two).
+async function patient(fn, label) {
+  for (let i = 0; ; i++) {
+    try { return await fn(); } catch (e) {
+      if (!/\b(502|503|504)\b|fetch failed|ECONNRESET/.test(e.message) || i >= 12) throw e;
+      if (i === 0) console.log(`${label}: waiting for the server to wake up`);
+      await new Promise((r) => setTimeout(r, 15000));
+    }
+  }
+}
+
 // ---------------------------------------------------------------- AWS Signature V4 (Polly)
 function sigv4({ method, host, path: p, query = '', body = '', region, service }) {
   const now = new Date();
@@ -309,6 +329,65 @@ export const FREE_VOICE_PROVIDERS = {
       const body = JSON.stringify({ Engine: 'standard', OutputFormat: 'mp3', SampleRate: '22050', VoiceId: voiceId, TextType: ssml ? 'ssml' : 'text', Text: ssml ? `<speak>${ssmlWithPhonemes(prose(line.text), line.params.pron)}</speak>` : prose(line.text) });
       const buf = await fetchBuffer(`https://${host}/v1/speech`, { method: 'POST', body, headers: { ...sigv4({ method: 'POST', host, path: '/v1/speech', body, region: pollyRegion(), service: 'polly' }), 'Content-Type': 'application/json' } }, 'Polly TTS');
       return { buffer: buf, ext: 'mp3' };
+    },
+  },
+  // Gemini's free tier, on a key from a Google project WITHOUT billing (GEMINI_FREE_API_KEY).
+  // Never the GEMINI_API_KEY used for music and voice checks: on a billed project every
+  // request would be charged. The free daily request limit is not published; the default
+  // below is a guess, and a 429 (RESOURCE_EXHAUSTED) marks it used up until midnight Pacific.
+  gemini_free: {
+    label: 'Gemini TTS (free tier: daily request limit)', allowance: { limit: 3_000, period: 'day_pt' }, rank: 2.5, verified: false,
+    key: 'GEMINI_FREE_API_KEY', maxChars: 1900, directions: false,
+    async voices() {
+      const V = 'Zephyr:f:bright,Puck:m:upbeat,Charon:m:informative,Kore:f:firm,Fenrir:m:excitable,Leda:f:youthful,Orus:m:firm,Aoede:f:breezy,Callirrhoe:f:easy-going,Autonoe:f:bright,Enceladus:m:breathy,Iapetus:m:clear,Umbriel:m:easy-going,Algieba:m:smooth,Despina:f:smooth,Erinome:f:clear,Algenib:m:gravelly,Rasalgethi:m:informative,Laomedeia:f:upbeat,Achernar:f:soft,Alnilam:m:firm,Schedar:m:even,Gacrux:f:mature,Pulcherrima:f:forward,Achird:m:friendly,Zubenelgenubi:m:casual,Vindemiatrix:f:gentle,Sadachbia:m:lively,Sadaltager:m:knowledgeable,Sulafat:f:warm';
+      return V.split(',').map((x) => { const [id, g, d] = x.split(':'); return { id, name: id, gender: g === 'f' ? 'female' : 'male', accent: 'takes accent directions', description: d }; });
+    },
+    async speak(voiceId, line) {
+      // Gemini takes delivery and accent as plain-English direction before the words.
+      const dir = [line.direction, line.params?.accent_tag && `in a ${line.params.accent_tag} accent`].filter(Boolean).join(', ');
+      const text = dir ? `Say this ${dir}: ${prose(line.text)}` : prose(line.text);
+      const j = await fetchJson(`https://generativelanguage.googleapis.com/v1beta/models/${env.GEMINI_TTS_MODEL || 'gemini-2.5-flash-preview-tts'}:generateContent`, {
+        method: 'POST', headers: { 'x-goog-api-key': env.GEMINI_FREE_API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceId } } } } }),
+      }, 'Gemini TTS');
+      const part = j.candidates?.[0]?.content?.parts?.find((x) => x.inlineData);
+      if (!part) throw new Error('Gemini TTS returned no audio');
+      const rate = Number((part.inlineData.mimeType || '').match(/rate=(\d+)/)?.[1] || 24000);
+      return { buffer: pcmToWav(Buffer.from(part.inlineData.data, 'base64'), rate), ext: 'wav' };
+    },
+  },
+  // Cloudflare Workers AI: 10,000 free "neurons" a day (renewing at 00:00 UTC). MeloTTS costs
+  // about 19 neurons a minute of speech, so roughly 9 hours a day; one English voice.
+  cloudflare_melotts: {
+    label: 'Cloudflare MeloTTS (free daily allowance)', allowance: { limit: 300_000, period: 'day' }, rank: 15.5, verified: false,
+    key: 'CLOUDFLARE_API_TOKEN', needsAlso: ['CLOUDFLARE_ACCOUNT_ID'], maxChars: 1500,
+    async voices() { return [{ id: 'en', name: 'MeloTTS English', gender: '', accent: 'American', description: 'single English voice' }]; },
+    async speak(voiceId, line) {
+      const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/myshell-ai/melotts`, {
+        method: 'POST', headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: prose(line.text), lang: voiceId }),
+      });
+      if (!r.ok) { const e = new Error(`Cloudflare MeloTTS ${r.status}: ${(await r.text()).slice(0, 400)}`); if ([400, 401, 402, 403, 404].includes(r.status)) e.permanent = true; throw e; }
+      let buf;
+      if (/^audio\//.test(r.headers.get('content-type') || '')) buf = Buffer.from(await r.arrayBuffer());
+      else { const j = await r.json(); buf = Buffer.from(j.result?.audio || j.audio || '', 'base64'); }
+      if (buf.length < 100) throw new Error('Cloudflare MeloTTS returned no audio');
+      return { buffer: buf, ext: buf.subarray(0, 4).toString() === 'RIFF' ? 'wav' : 'mp3' };
+    },
+  },
+  // Kokoro on your own free Hugging Face Space (kokoro-server/): no allowance at all, so it
+  // comes last and catches whatever the others cannot carry.
+  kokoro: {
+    label: 'Kokoro on your Hugging Face Space (free, unlimited)', allowance: { limit: Infinity, period: 'month' }, rank: 17, verified: false,
+    key: 'KOKORO_URL', maxChars: 1900,
+    headers: () => ({ 'Content-Type': 'application/json', ...(env.KOKORO_TOKEN ? { Authorization: `Bearer ${env.KOKORO_TOKEN}` } : {}) }),
+    base: () => String(env.KOKORO_URL || '').replace(/\/$/, ''),
+    async voices() {
+      const list = await patient(() => fetchJson(`${this.base()}/voices`, { headers: this.headers() }, 'Kokoro voices'), 'Kokoro');
+      return list.filter((v) => /^en/.test(v.language)).map((v) => ({ id: v.id, name: v.name, gender: gender(v.gender), accent: v.language === 'en-gb' ? 'British' : 'American', description: `quality grade ${v.grade}` }));
+    },
+    async speak(voiceId, line) {
+      const buf = await patient(() => fetchBuffer(`${this.base()}/tts`, { method: 'POST', headers: this.headers(), body: JSON.stringify({ text: prose(line.text), voice: voiceId, speed: clamp(line.params?.speed ?? 1, 0.5, 2) }) }, 'Kokoro TTS'), 'Kokoro');
+      return { buffer: buf, ext: 'wav' };
     },
   },
 };

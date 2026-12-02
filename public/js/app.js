@@ -601,8 +601,8 @@ async function renderCosts() {
       <p class="small muted">Characters spoken with each free provider in its current allowance period (calendar month, or ever for one-time credits). Each is used only up to 90% of its allowance, so a free tier is never overrun. Providers without a key are skipped.</p>
       <table class="small" style="width:100%"><tr class="muted"><td>Provider</td><td>Key</td><td style="text-align:right">Used</td><td style="text-align:right">Allowance</td><td style="text-align:right">Left</td></tr>
       ${(await api('/free-tier')).map((f) => `<tr><td>${esc(f.label)}${f.verified ? '' : ' <span class="tiny muted">(not yet tested live)</span>'}</td><td class="muted">${f.hasKey ? 'set' : `needs ${esc(f.key)}`}</td>
-        <td style="text-align:right">${f.used.toLocaleString()}</td><td style="text-align:right">${f.limit.toLocaleString()} ${f.period === 'month' ? 'a month' : 'once'}</td>
-        <td style="text-align:right">${f.exhaustedUntil ? `used up${f.period === 'month' ? ` until ${new Date(f.exhaustedUntil).toLocaleDateString()}` : ''}` : f.hasKey ? f.remaining.toLocaleString() : '—'}</td></tr>`).join('')}</table></div>`;
+        <td style="text-align:right">${f.used.toLocaleString()}</td><td style="text-align:right">${f.limit == null ? 'unlimited' : `${f.limit.toLocaleString()} ${{ month: 'a month', day: 'a day', day_pt: 'a day', once: 'once' }[f.period] || ''}`}</td>
+        <td style="text-align:right">${f.exhaustedUntil ? `used up${f.period === 'once' ? '' : ` until ${new Date(f.exhaustedUntil).toLocaleString()}`}` : !f.hasKey ? '—' : f.remaining == null ? 'unlimited' : f.remaining.toLocaleString()}</td></tr>`).join('')}</table></div>`;
 }
 
 // ------------------------------------------------------------------ Method Archive
