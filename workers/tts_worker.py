@@ -225,15 +225,25 @@ def speak_line(engine, voice, line):
 
 # ------------------------------------------------------------------ the loop
 def post(path, **kw):
-    for i in range(5):
+    """The app is briefly down while it deploys (a service with a disk cannot swap instances
+    seamlessly), so server errors and network trouble are waited out for up to 15 minutes."""
+    give_up = time.time() + 15 * 60
+    wait = 3
+    while True:
         try:
+            for v in kw.get("files", {}).values():
+                v[1].seek(0)  # an upload is sent again from the start
             r = requests.post(URL + path, headers=H, timeout=180, **kw)
             if r.status_code < 500:
                 return r
+            problem = f"the app answered {r.status_code}"
         except requests.RequestException as e:
-            say("network error, retrying:", e)
-        time.sleep(3 * (i + 1))
-    raise RuntimeError(f"could not reach {URL}{path}")
+            problem = f"network error: {e}"
+        if time.time() > give_up:
+            raise RuntimeError(f"could not reach {URL}{path} for 15 minutes ({problem})")
+        say(f"{problem}; retrying in {wait}s (the app may be deploying)")
+        time.sleep(wait)
+        wait = min(60, wait * 2)
 
 
 def main():
