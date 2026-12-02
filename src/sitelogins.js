@@ -80,25 +80,27 @@ async function signIn(origin, path, password) {
 
 // Fetch a URL, signing in first if its site has a saved login. Follows redirects itself so
 // the cookie goes along. Returns { status, type, body, url }.
-export async function fetchWithLogin(url, { timeout = 60000 } = {}) {
+export async function fetchWithLogin(url, { timeout = 60000, headers: extra = {} } = {}) {
   const host = hostOf(url);
   const login = host ? await getLogin(host) : null;
   let cookie = login?.cookie || '';
   const get = async (u) => {
     let cur = u;
     for (let hop = 0; hop < 6; hop++) {
-      const h = { 'User-Agent': UA, Accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.5' };
+      const h = { 'User-Agent': UA, Accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.5', ...extra };
       if (cookie && hostOf(cur) === host) h.Cookie = cookie;
       if (login?.token && hostOf(cur) === host) h.Authorization = `Bearer ${login.token}`;
       const r = await fetch(cur, { headers: h, redirect: 'manual', signal: AbortSignal.timeout(timeout) });
       const loc = r.headers.get('location');
       if (r.status >= 300 && r.status < 400 && loc && !/__gate/i.test(loc)) { cur = new URL(loc, cur).toString(); continue; }
-      const body = r.status >= 300 && r.status < 400 ? '' : await r.text();
-      return { res: r, body, url: cur };
+      // Read the bytes once: documents (PDFs) need them as they are, pages need the text.
+      const buffer = r.status >= 300 && r.status < 400 ? Buffer.alloc(0) : Buffer.from(await r.arrayBuffer());
+      const binary = /pdf|octet-stream|msword|officedocument/i.test(r.headers.get('content-type') || '') || buffer.subarray(0, 5).toString('latin1') === '%PDF-';
+      return { res: r, body: binary ? '' : buffer.toString('utf8'), buffer, url: cur };
     }
     throw new Error('too many redirects');
   };
-  let { res, body, url: final } = await get(url);
+  let { res, body, buffer, url: final } = await get(url);
   if (isGated(res, body)) {
     if (!login?.gatePassword) {
       throw Object.assign(new Error(`${host} is password-protected. Add its password under Site logins, then try again.`), { needsLogin: host });
@@ -108,9 +110,9 @@ export async function fetchWithLogin(url, { timeout = 60000 } = {}) {
     if (!c) throw Object.assign(new Error(`Could not sign in to ${host} with the saved password. Check it under Site logins.`), { needsLogin: host });
     cookie = c;
     await q('UPDATE site_logins SET cookie=$2 WHERE host=$1', [host, c]);
-    ({ res, body, url: final } = await get(url));
+    ({ res, body, buffer, url: final } = await get(url));
     if (isGated(res, body)) throw Object.assign(new Error(`${host} still asks for a password after signing in. Check the password under Site logins.`), { needsLogin: host });
   }
   if (!res.ok) throw new Error(`${host} answered ${res.status}`);
-  return { status: res.status, type: res.headers.get('content-type') || '', body, url: final };
+  return { status: res.status, type: res.headers.get('content-type') || '', body, buffer, url: final };
 }

@@ -20,6 +20,9 @@ import { searchAll, fetchText, fetchResearchSource, parseSourceList } from '../s
 import { listLogins, saveLogin, deleteLogin } from '../sitelogins.js';
 import { clipMenu } from '../clipmenu.js';
 import { monitor } from '../monitor.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import { textOf, fetchDocument, addDocument, listDocuments, removeDocument } from '../documents.js';
 
 export const api = express.Router();
 // The Monitor page's timelines and statistics (src/monitor.js).
@@ -45,6 +48,7 @@ api.get('/meta', wrap(async (req, res) => {
     steps: Object.fromEntries(Object.entries(STEP_DEFS).map(([k, v]) => [k, { label: v.label, help: v.help }])),
     stepOrder: { radio_play: stepsFor('radio_play'), audiobook: stepsFor('audiobook') },
     stepOrderWrite: { radio_play: stepsFor('radio_play', 'write'), audiobook: stepsFor('audiobook', 'write') },
+    stepOrderDocudrama: { radio_play: stepsFor('radio_play', 'docudrama'), audiobook: stepsFor('radio_play', 'docudrama') },
     defaults: { radio_play: defaultSettings('radio_play'), audiobook: defaultSettings('audiobook') },
   });
 }));
@@ -54,17 +58,19 @@ api.get('/licences', (req, res) => res.json({ checked: LICENCES_CHECKED, licence
 
 // ------------------------------------------------------------ projects
 api.get('/projects', wrap(async (req, res) => {
-  res.json(await many(`SELECT p.id, p.title, p.kind, p.status, p.updated_at, p.created_at,
+  res.json(await many(`SELECT p.id, p.title, p.kind, p.settings->>'mode' AS mode, p.status, p.updated_at, p.created_at,
       (SELECT key FROM steps s WHERE s.project_id=p.id AND s.status NOT IN ('done','skipped') ORDER BY ord LIMIT 1) AS current_step,
       (SELECT duration_ms FROM renders r WHERE r.project_id=p.id ORDER BY id DESC LIMIT 1) AS duration_ms
     FROM projects p ORDER BY updated_at DESC LIMIT 200`));
 }));
 
 api.post('/projects', wrap(async (req, res) => {
-  const { kind, prompt = '', title = '', modes = {}, settings = {}, sourceText, start = true, methodIds = [] } = req.body || {};
+  const { prompt = '', title = '', modes = {}, settings = {}, sourceText, start = true, methodIds = [] } = req.body || {};
+  const mode = ['write', 'docudrama'].includes(settings.mode) ? settings.mode : 'adapt';
+  const kind = mode === 'docudrama' ? 'radio_play' : req.body?.kind; // a docudrama is a full-cast radio production
   if (!['audiobook', 'radio_play'].includes(kind)) throw bad('kind must be audiobook or radio_play');
   if (!prompt.trim() && !sourceText) throw bad('Describe what to make, or paste the text.');
-  const mode = settings.mode === 'write' ? 'write' : 'adapt';
+  if (mode === 'docudrama') settings.narrator ||= 'Narrator';
   // Writing: one production per chosen method (none chosen = the house method).
   const runs = mode === 'write' ? (methodIds.length ? methodIds.map(Number) : [null]) : [undefined];
   const ids = [];
@@ -77,7 +83,7 @@ api.post('/projects', wrap(async (req, res) => {
     const p = await one(`INSERT INTO projects (kind, prompt, title, settings, source) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
       [kind, prompt, t, s, sourceText && mode === 'adapt' ? { origin: 'pasted', text: sourceText } : {}]);
     await initSteps(p.id, kind, modes, mode);
-    await log(p.id, `Project created (${kind === 'audiobook' ? 'audiobook' : 'radio play'}${mode === 'write' ? `, written with ${m ? `${m.playwright}'s method` : 'the house method'}` : ''}).`);
+    await log(p.id, `Project created (${mode === 'docudrama' ? 'docudrama from the public record' : kind === 'audiobook' ? 'audiobook' : 'radio play'}${mode === 'write' ? `, written with ${m ? `${m.playwright}'s method` : 'the house method'}` : ''}).`);
     if (start) await advance(p.id);
     ids.push(p.id);
   }
@@ -92,7 +98,12 @@ api.get('/projects/:id', wrap(async (req, res) => {
   p.source = { ...p.source, text: undefined, preview: p.source?.text?.slice(0, 4000), length: sourceLen };
   if (p.research?.raw) p.research.raw = p.research.raw.slice(0, 20000);
   if (p.research) delete p.research.provided_text;
-  const [steps, cast, counts, events, renders] = await Promise.all([
+  if (p.plan?.factbase) { // large: the counts are enough for the page; the full lists have their own address
+    const fb = p.plan.factbase;
+    p.plan.factbase = { facts: fb.facts.length, quotes: fb.quotes.length, people: fb.people, sample: { facts: fb.facts.filter((f) => f.weight >= 5).slice(0, 40), quotes: fb.quotes.slice(0, 20) } };
+  }
+  if (p.plan?.script) p.plan.script = { cues: p.plan.script.length };
+  const [steps, cast, counts, events, renders, documents] = await Promise.all([
     many('SELECT * FROM steps WHERE project_id=$1 ORDER BY ord', [pid]),
     many(`SELECT c.*, v.name AS voice_name, v.provider AS voice_provider, v.sample_path AS voice_sample,
             (SELECT count(*)::int FROM clips k WHERE k.project_id=$1 AND k.character_id=c.id) AS lines,
@@ -102,8 +113,9 @@ api.get('/projects/:id', wrap(async (req, res) => {
     many(`SELECT track, status, count(*)::int AS n FROM clips WHERE project_id=$1 GROUP BY 1,2`, [pid]),
     many('SELECT * FROM events WHERE project_id=$1 ORDER BY id DESC LIMIT 80', [pid]),
     many('SELECT id, duration_ms, bytes, emailed_to, created_at FROM renders WHERE project_id=$1 ORDER BY id DESC', [pid]),
+    listDocuments(pid),
   ]);
-  res.json({ project: p, steps, cast, counts, events, renders });
+  res.json({ project: p, steps, cast, counts, events, renders, documents });
 }));
 
 api.patch('/projects/:id', wrap(async (req, res) => {
@@ -168,6 +180,41 @@ api.post('/projects/:id/source/text', upload.single('file'), wrap(async (req, re
   await q('UPDATE projects SET source=$2 WHERE id=$1', [pid, { origin: req.file ? 'upload' : 'pasted', title: req.file?.originalname, text }]);
   res.json({ ok: true, length: text.length });
 }));
+// ------------------------------------------------------------ docudrama documents
+// Large files (a 550-page report) go to disk, not memory.
+const docUpload = multer({ dest: os.tmpdir(), limits: { fileSize: 300 * 1024 * 1024, files: 20 } });
+api.get('/projects/:id/documents', wrap(async (req, res) => res.json(await listDocuments(id(req)))));
+api.get('/projects/:id/documents/:doc/text', wrap(async (req, res) => {
+  const d = await one('SELECT text FROM project_documents WHERE project_id=$1 AND id=$2', [id(req), Number(req.params.doc)]);
+  res.type('text/plain').send(d?.text || '');
+}));
+api.post('/projects/:id/documents', docUpload.array('files', 20), wrap(async (req, res) => {
+  const pid = id(req);
+  const added = [];
+  try {
+    for (const f of req.files || []) {
+      const t = await textOf(await fs.promises.readFile(f.path), { name: f.originalname, type: f.mimetype, log: (m, l) => log(pid, m, l) });
+      if ((t.text || '').length < 50) throw bad(`${f.originalname}: no readable text.`);
+      added.push(await addDocument(pid, { origin: 'upload', title: f.originalname.replace(/\.[a-z0-9]+$/i, ''), note: String(req.body?.note || ''), text: t.text, pages: t.pages || null }));
+      await log(pid, `Document added: ${f.originalname} (${t.text.length.toLocaleString()} characters${t.pages ? `, ${t.pages} pages` : ''}).`);
+    }
+    if (req.body?.text && String(req.body.text).length >= 50) {
+      added.push(await addDocument(pid, { origin: 'upload', title: String(req.body.title || 'Pasted text'), text: String(req.body.text) }));
+    }
+    for (const s of parseSourceList(req.body?.links || '')) {
+      const d = await fetchDocument(s.url, { log: (m, l) => log(pid, m, l) });
+      added.push(await addDocument(pid, { origin: 'link', title: d.title || s.note || s.url, url: d.url, note: s.note, text: d.text, pages: d.pages || null }));
+    }
+  } finally { for (const f of req.files || []) fs.promises.unlink(f.path).catch(() => {}); }
+  res.json({ ok: true, added });
+}));
+api.delete('/projects/:id/documents/:doc', wrap(async (req, res) => { await removeDocument(id(req), Number(req.params.doc)); res.json({ ok: true }); }));
+// The extracted record and the fact-check report, for review.
+api.get('/projects/:id/record', wrap(async (req, res) => {
+  const p = await one(`SELECT plan->'factbase' AS factbase, plan->'bible' AS bible, plan->'factcheck' AS factcheck, plan->'findNotes' AS find_notes FROM projects WHERE id=$1`, [id(req)]);
+  res.json(p || {});
+}));
+
 api.get('/projects/:id/source/text', wrap(async (req, res) => {
   const p = await one(`SELECT source->>'text' AS text FROM projects WHERE id=$1`, [id(req)]);
   res.type('text/plain').send(p?.text || '');

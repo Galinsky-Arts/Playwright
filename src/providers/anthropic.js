@@ -82,3 +82,22 @@ export async function research({ system, prompt, model = config.researchModel, m
   }
   return { text, sources: [...new Map(sources.map((x) => [x.url, x])).values()] };
 }
+
+// Transcribe a scanned PDF (pages that hold images, not text) word for word. The PDF
+// goes to the model as a document; it writes each page's text after a "[[page N]]"
+// marker, numbering from firstPage, and marks redactions as [REDACTED].
+export async function transcribePdf({ pdf, firstPage = 1, model = process.env.OCR_MODEL || config.llmModel, operation = 'document_transcription' }) {
+  await guard(0.2);
+  const msg = await api().beta.messages.stream({
+    ...common(model), model, max_tokens: 64000,
+    system: 'You transcribe scanned government and court documents exactly, for a fact-checked documentary. Never summarise, correct, paraphrase or guess.',
+    messages: [{ role: 'user', content: [
+      { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf.toString('base64') } },
+      { type: 'text', text: `Transcribe every page of this document verbatim, in order. Start each page with a line "[[page N]]", numbering the first page ${firstPage}. Keep the original wording, spelling and line order; write blacked-out or redacted text as [REDACTED]; write illegible words as [illegible]. Skip nothing. Output only the transcription.` },
+    ] }],
+    output_config: { effort: 'low' },
+  }).finalMessage();
+  await charge(msg, model, operation);
+  check(msg);
+  return msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+}
