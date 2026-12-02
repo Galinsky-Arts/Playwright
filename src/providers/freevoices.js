@@ -264,7 +264,7 @@ export const FREE_VOICE_PROVIDERS = {
     },
   },
   google_neural2: { label: 'Google Neural2 (free 1M characters a month)', allowance: { limit: 1_000_000, period: 'month' }, rank: 12, verified: false, ...googleFamily('Neural2', /Neural2/) },
-  google_wavenet: { label: 'Google WaveNet (free 4M characters a month)', allowance: { limit: 4_000_000, period: 'month' }, rank: 13, verified: false, ...googleFamily('Wavenet', /Wavenet/) },
+  google_wavenet: { label: 'Google WaveNet (free 1M characters a month; raise with FREE_LIMIT_GOOGLE_WAVENET if your pricing page says 4M)', allowance: { limit: 1_000_000, period: 'month' }, rank: 13, verified: false, ...googleFamily('Wavenet', /Wavenet/) },
   unreal: {
     label: 'Unreal Speech (free 250,000 characters a month)', allowance: { limit: 250_000, period: 'month' }, rank: 14, verified: false,
     key: 'UNREAL_SPEECH_API_KEY', maxChars: 950,
