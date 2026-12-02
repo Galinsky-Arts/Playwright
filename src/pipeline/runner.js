@@ -3,6 +3,8 @@
 import { q, one, many, log } from '../db.js';
 import { enqueue, register } from '../jobs.js';
 import { STEP_DEFS, stepsFor } from './steps.js';
+import { current } from '../costs.js';
+import { parkStep, forgetAnswers } from '../providers/chatgpt.js';
 
 export async function initSteps(projectId, kind, modes = {}, mode = 'adapt') {
   const keys = stepsFor(kind, mode);
@@ -25,7 +27,7 @@ export async function advance(projectId) {
     await q(`UPDATE steps SET status='queued', error=NULL, message='Queued', progress=0 WHERE project_id=$1 AND key=$2`, [projectId, next.key]);
     await q(`UPDATE projects SET status='running', updated_at=now() WHERE id=$1`, [projectId]);
     await enqueue('step', { projectId, key: next.key, maxAttempts: 2 }, { projectId });
-  } else if (next.status === 'review') {
+  } else if (next.status === 'review' || next.status === 'waiting_llm') {
     await q(`UPDATE projects SET status='waiting', updated_at=now() WHERE id=$1`, [projectId]);
   } else if (next.status === 'failed') {
     await q(`UPDATE projects SET status='failed', updated_at=now() WHERE id=$1`, [projectId]);
@@ -72,7 +74,8 @@ export async function rerunFrom(projectId, key) {
   if (p) await initSteps(projectId, p.kind, {}, p.settings?.mode || 'adapt');
   const s = await one('SELECT ord FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
   if (!s) throw new Error('no such step');
-  await q(`UPDATE steps SET status='pending', progress=0, message='', error=NULL WHERE project_id=$1 AND ord >= $2`, [projectId, s.ord]);
+  const redo = await many(`UPDATE steps SET status='pending', progress=0, message='', error=NULL WHERE project_id=$1 AND ord >= $2 RETURNING key`, [projectId, s.ord]);
+  await forgetAnswers(projectId, redo.map((r) => r.key)); // a redo asks ChatGPT afresh
   await q(`UPDATE projects SET status='running' WHERE id=$1`, [projectId]);
   await advance(projectId);
 }
@@ -114,7 +117,16 @@ register('step', async ({ projectId, key }) => {
   await setStep(projectId, key, { status: 'running', started_at: new Date(), message: 'Working…', error: null });
   await log(projectId, `${def.label}: started.`);
   const progress = (frac, message) => setStep(projectId, key, { progress: frac, message });
-  const result = await def.run({ project, progress, log: (m, l) => log(projectId, m, l) });
+  // A production that uses ChatGPT stops here when a request is waiting for ChatGPT; the
+  // step runs again once ChatGPT answers (see src/providers/chatgpt.js). The run's store
+  // also records the wait, in case code inside the step caught the error and carried on.
+  let result;
+  try { result = await def.run({ project, progress, log: (m, l) => log(projectId, m, l) }); } catch (e) {
+    const waiting = e.waitingLlm ? e.taskId : current().waitingLlm;
+    if (!waiting) throw e;
+    return parkStep(projectId, key, waiting);
+  }
+  if (current().waitingLlm) return parkStep(projectId, key, current().waitingLlm);
   if (result && 'fanout' in result) {
     if (!result.fanout) {
       // Nothing to generate here, but lines may still be waiting for your uploads.

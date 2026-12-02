@@ -1,0 +1,177 @@
+// The MCP endpoint ChatGPT connects to (Streamable HTTP transport, answering each POST
+// with JSON). It lets a ChatGPT workspace agent do Playwright's language-model work:
+// list the waiting tasks, read one, submit the result, or hand it back to Anthropic.
+//
+// Address: https://<site>/mcp/<MCP_SECRET>   (for ChatGPT's "No authentication" option)
+//      or: https://<site>/mcp with the header  Authorization: Bearer <MCP_SECRET>
+// The endpoint is switched off until MCP_SECRET is set (at least 24 characters).
+import crypto from 'node:crypto';
+import express from 'express';
+import { many } from './db.js';
+import { listTasks, getTask, submitTask, releaseTask, workPending, claimTask } from './providers/chatgpt.js';
+
+const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+
+const INSTRUCTIONS = `Playwright turns texts into radio plays and audiobooks. Productions set to use ChatGPT wait for ChatGPT to do their writing work. Several ChatGPT accounts may share this work, so always use your worker name (given in your instructions, e.g. "account-3") and work one claimed task at a time.
+Work loop: call claim_next_task with your worker name. If it returns a task: read every part (get_task with part 2, 3... when parts > 1), do exactly what it asks (for a research task, use web search), then call submit_task_result with your worker name and a result matching answer_schema. If the result is rejected, fix the listed errors and submit again. Then claim the next task. Stop when claim_next_task returns no task, or when you have finished the number of tasks your instructions allow for one run. If you cannot do a task, call release_task and Anthropic will do it.`;
+
+const TOOLS = [
+  {
+    name: 'claim_next_task',
+    title: 'Claim the next task',
+    description: 'Claims the next waiting task for you (one at a time; the claim lasts 50 minutes and no other worker can take it) and returns it, with its request and the schema the answer must match. Tasks are shared fairly: it comes from the production that has waited longest. If nothing is waiting but a production is about to ask, it waits up to wait_seconds.',
+    inputSchema: { type: 'object', properties: { worker: { type: 'string', description: 'Your worker name, e.g. "account-3"; use the same one on every call.' }, wait_seconds: { type: 'integer', description: 'How long to wait for new work when none is waiting yet (0-25, default 20).' } }, required: ['worker'] },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'list_waiting_tasks',
+    title: 'List waiting tasks',
+    description: 'Lists the waiting tasks, oldest first, and which worker has claimed each (for an overview; to take work, use claim_next_task). If none are waiting but a production is about to ask for more, it waits up to wait_seconds.',
+    inputSchema: { type: 'object', properties: { limit: { type: 'integer', description: 'At most this many (default 20).' }, wait_seconds: { type: 'integer', description: 'How long to wait for new work when none is waiting yet (0-25, default 20).' } } },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'get_task',
+    title: 'Read a task',
+    description: 'Returns a task\'s instructions and request, the JSON schema the answer must match, and how to answer. Long tasks come in parts: read every part.',
+    inputSchema: { type: 'object', properties: { task_id: { type: 'integer' }, part: { type: 'integer', description: 'Which part to read (default 1).' } }, required: ['task_id'] },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'submit_task_result',
+    title: 'Submit a task\'s result',
+    description: 'Submits the answer to a task. Send result as a JSON object matching the task\'s answer_schema. For a very long answer, send the JSON text in pieces with result_json_part and final: false, and the last piece with final: true. A rejected answer comes back with the errors to fix.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'integer' },
+        worker: { type: 'string', description: 'Your worker name (the one you claimed the task with).' },
+        result: { type: 'object', description: 'The answer, matching answer_schema.' },
+        result_json_part: { type: 'string', description: 'A piece of the answer\'s JSON text, for answers too long to send at once.' },
+        final: { type: 'boolean', description: 'With result_json_part: true on the last piece (default true).' },
+      },
+      required: ['task_id'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'release_task',
+    title: 'Hand a task back',
+    description: 'Hands a task you cannot do back to Playwright, which then has Anthropic do it (at a cost). Say why.',
+    inputSchema: { type: 'object', properties: { task_id: { type: 'integer' }, reason: { type: 'string' }, worker: { type: 'string', description: 'Your worker name.' } }, required: ['task_id', 'reason'] },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'list_productions',
+    title: 'List productions',
+    description: 'Lists the productions: their status, which language model they use, the step they are on, and how many tasks are waiting.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+];
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function callTool(name, a = {}) {
+  switch (name) {
+    case 'list_waiting_tasks': {
+      const limit = Math.min(100, Math.max(1, Number(a.limit) || 20));
+      const wait = Math.min(25, Math.max(0, a.wait_seconds === undefined ? 20 : Number(a.wait_seconds) || 0));
+      const until = Date.now() + wait * 1000;
+      let tasks = await listTasks(limit);
+      let coming = await workPending();
+      while (!tasks.length && coming && Date.now() < until) {
+        await sleep(2000);
+        tasks = await listTasks(limit);
+        coming = await workPending();
+      }
+      return {
+        tasks: tasks.map((t) => ({ task_id: Number(t.id), kind: t.kind, operation: t.operation, production: t.production || (t.step === 'systematize' ? 'Method Archive' : null), step: t.step, characters: Number(t.characters), waiting_since: t.created_at, claimed_by: t.claimed_by || null })),
+        more_work_coming: !tasks.length && coming > 0,
+        next: tasks.length ? 'Call get_task for each task, oldest first.' : coming ? 'A production is still working; call list_waiting_tasks again.' : 'Nothing is waiting. You are done for now.',
+      };
+    }
+    case 'claim_next_task': {
+      const wait = Math.min(25, Math.max(0, a.wait_seconds === undefined ? 20 : Number(a.wait_seconds) || 0));
+      const until = Date.now() + wait * 1000;
+      let r = await claimTask(a.worker);
+      while (!r.task && !r.note && Date.now() < until && await workPending()) { await sleep(2000); r = await claimTask(a.worker); }
+      if (r.task) return r;
+      const coming = !r.note && await workPending() > 0;
+      return { task: null, more_work_coming: coming, note: r.note || (coming ? 'A production is still working; call claim_next_task again.' : 'Nothing is waiting for you. You are done for now.') };
+    }
+    case 'get_task': return getTask(Number(a.task_id), a.part);
+    case 'submit_task_result': {
+      if (a.result === undefined && a.result_json_part === undefined) throw new Error('Send result (a JSON object) or result_json_part.');
+      return submitTask(Number(a.task_id), { result: a.result, result_json_part: a.result_json_part, final: a.final !== false, worker: a.worker });
+    }
+    case 'release_task': return releaseTask(Number(a.task_id), a.reason, a.worker);
+    case 'list_productions': {
+      const rows = await many(`SELECT p.id, p.title, p.status, COALESCE(p.settings->>'llmProvider','anthropic') AS language_model,
+                                 (SELECT s.key || ': ' || s.status || COALESCE(' — ' || NULLIF(s.message,''), '') FROM steps s WHERE s.project_id=p.id AND s.status NOT IN ('done','skipped') ORDER BY s.ord LIMIT 1) AS current_step,
+                                 (SELECT count(*)::int FROM llm_tasks t WHERE t.project_id=p.id AND t.status='waiting') AS waiting_tasks
+                               FROM projects p ORDER BY p.id DESC LIMIT 50`);
+      return { productions: rows.map((r) => ({ ...r, id: Number(r.id) })) };
+    }
+    default: { const e = new Error(`Unknown tool ${name}`); e.code = -32602; throw e; }
+  }
+}
+
+async function handle(msg) {
+  const { id, method, params = {} } = msg || {};
+  const reply = (result) => ({ jsonrpc: '2.0', id, result });
+  const fail = (code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+  if (!msg || msg.jsonrpc !== '2.0' || typeof method !== 'string') return id === undefined ? null : fail(-32600, 'Invalid request');
+  if (id === undefined || id === null) return null; // a notification: nothing to send back
+  try {
+    switch (method) {
+      case 'initialize': {
+        const asked = params.protocolVersion;
+        return reply({
+          protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[1],
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: 'playwright-studio', title: 'Playwright', version: '1.0.0' },
+          instructions: INSTRUCTIONS,
+        });
+      }
+      case 'ping': return reply({});
+      case 'tools/list': return reply({ tools: TOOLS });
+      case 'tools/call': {
+        if (!TOOLS.some((t) => t.name === params.name)) return fail(-32602, `Unknown tool: ${params.name}`);
+        try {
+          const out = await callTool(params.name, params.arguments || {});
+          const isError = out && out.ok === false;
+          return reply({ content: [{ type: 'text', text: JSON.stringify(out, null, 1) }], structuredContent: out, isError });
+        } catch (e) {
+          return reply({ content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true });
+        }
+      }
+      case 'resources/list': return reply({ resources: [] });
+      case 'prompts/list': return reply({ prompts: [] });
+      default: return fail(-32601, `Method not found: ${method}`);
+    }
+  } catch (e) {
+    console.error('mcp', method, e);
+    return fail(-32603, 'Internal error');
+  }
+}
+
+const secretOk = (got) => {
+  const want = process.env.MCP_SECRET || '';
+  if (want.length < 24 || typeof got !== 'string' || got.length !== want.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(got), Buffer.from(want));
+};
+
+export const mcp = express.Router();
+async function endpoint(req, res) {
+  const token = req.params.secret ?? String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!secretOk(token)) return res.status(process.env.MCP_SECRET ? 401 : 404).json({ error: 'not found' });
+  if (req.method !== 'POST') return res.status(405).set('Allow', 'POST').json({ error: 'Use POST' });
+  const body = req.body;
+  const batch = Array.isArray(body);
+  const replies = (await Promise.all((batch ? body : [body]).map(handle))).filter(Boolean);
+  if (!replies.length) return res.status(202).end();
+  res.json(batch ? replies : replies[0]);
+}
+mcp.all('/mcp', endpoint);
+mcp.all('/mcp/:secret', endpoint);

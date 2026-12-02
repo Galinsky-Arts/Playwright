@@ -60,12 +60,19 @@ export async function systematize(methodId) {
   if (!m) return;
   await q(`UPDATE methods SET status='systematizing', error=NULL, updated_at=now() WHERE id=$1`, [methodId]);
   console.log(`method ${methodId} (${m.playwright}): building its writing process`);
-  const process = await gen.structured({
+  let process;
+  try { process = await gen.structured({
     system: 'You turn a playwright\'s own account of their working method into an explicit, step-by-step process that a writer can follow mechanically and reproduce. Stay faithful: use only what the method says (and its stated sources); never fill gaps with generic writing advice. Where the method is silent, say so in "gaps".',
     prompt: `Playwright: ${m.playwright}\nTitle: ${m.title}\nSources: ${m.sources || '(not given)'}\n\nThe method, as written in the archive:\n"""\n${m.body}\n"""\n\nSystematise it.`,
     schema: PROCESS_SCHEMA, operation: 'method_systematize', effort: 'high', // done once per method, so worth the extra thinking
+    resume: { type: 'systematize', methodId: Number(methodId) }, // with METHODS_LLM_PROVIDER=chatgpt, ChatGPT builds it
     fake: () => ({ summary: `Test method of ${m.playwright}`, core_principles: ['Conflict first'], stages: [{ name: 'Premise', purpose: 'Find the question', instructions: 'State the dramatic question', output: 'One sentence' }], structure_rules: ['Three acts'], scene_rules: ['Every scene turns'], dialogue_rules: ['Short lines'], revision_checklist: ['Does every scene turn?'], avoid: ['Exposition'], best_for: 'Anything', gaps: [] }),
-  });
+  }); } catch (e) {
+    if (!e.waitingLlm) throw e;
+    await q(`UPDATE methods SET status='waiting_chatgpt', updated_at=now() WHERE id=$1`, [methodId]);
+    console.log(`method ${methodId} (${m.playwright}): waiting for ChatGPT (task #${e.taskId})`);
+    return null;
+  }
   await q(`UPDATE methods SET process=$2, status='ready', body_hash=$3, updated_at=now() WHERE id=$1`, [methodId, process, hashBody(m.body)]);
   console.log(`method ${methodId} (${m.playwright}): process ready, ${process.stages?.length || 0} stages, ${process.revision_checklist?.length || 0} revision checks`);
   return process;
@@ -82,7 +89,9 @@ export async function catchUpMethods() {
   const rows = await many(`SELECT id, playwright, status FROM methods ORDER BY id`);
   const by = rows.reduce((a, r) => ({ ...a, [r.status]: (a[r.status] || 0) + 1 }), {});
   console.log(`method archive: ${rows.length} method(s) ${JSON.stringify(by)}`);
-  const pending = await many(`SELECT m.id FROM methods m WHERE (m.status IN ('new','systematizing') OR (m.status='failed' AND m.updated_at < now() - interval '1 hour'))
+  // Methods left waiting for ChatGPT go back to Anthropic once ChatGPT is no longer used for them.
+  const waiting = process.env.METHODS_LLM_PROVIDER === 'chatgpt' ? '' : ` OR m.status='waiting_chatgpt'`;
+  const pending = await many(`SELECT m.id FROM methods m WHERE (m.status IN ('new','systematizing') OR (m.status='failed' AND m.updated_at < now() - interval '1 hour')${waiting})
                                AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.type='systematize' AND j.status IN ('queued','running') AND (j.payload->>'methodId')::bigint = m.id)`);
   for (const r of pending) { await q(`UPDATE methods SET status='new', updated_at=now() WHERE id=$1`, [r.id]); await queueSystematize(r.id); }
   if (pending.length) console.log(`method archive: queued ${pending.length} method(s) to build their processes`);

@@ -9,6 +9,7 @@ import { startWorker } from './jobs.js';
 import { loginHandler, requireAuth, isAuthed, checkSigned } from './auth.js';
 import { ensureLocal, mimeOf } from './storage.js';
 import { api } from './routes/api.js';
+import { mcp } from './mcp.js';
 import './pipeline/runner.js';
 import './pipeline/clips.js';
 
@@ -34,6 +35,9 @@ app.get('/dl/render/:id', async (req, res) => {
   if (!r) return res.status(404).send('Not found');
   res.download(await ensureLocal(r.path), `${(r.title || 'production').replace(/[^\w\- ]+/g, '')}.mp3`);
 });
+
+// ChatGPT's MCP connection (its own secret, not the site password): see src/mcp.js.
+app.use(mcp);
 
 app.use(requireAuth);
 app.use('/api', api);
