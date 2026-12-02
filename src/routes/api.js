@@ -596,3 +596,43 @@ api.post('/site-logins/test', wrap(async (req, res) => {
     res.json({ ok: true, title: r.title, chars: r.text.length, sample: r.text.slice(0, 400) });
   } catch (e) { res.json({ ok: false, error: e.message, needsLogin: e.needsLogin || null }); }
 }));
+
+// ------------------------------------------------------------ ChatGPT run log
+// Statistics for the ChatGPT agents doing the writing work (the ChatGPT page): the queue
+// now, totals per agent (worker name), each run (one agent's calls with no gap over 20
+// minutes), and the latest tasks. Used to find how much one agent can do per run.
+api.get('/chatgpt/stats', wrap(async (req, res) => {
+  const days = Math.min(90, Math.max(1, Number(req.query.days) || 7));
+  const since = `${days} days`;
+  const [queue, workers, runs, tasks] = await Promise.all([
+    one(`SELECT count(*) FILTER (WHERE status='waiting')::int AS waiting,
+                count(*) FILTER (WHERE status='waiting' AND claimed_until > now())::int AS claimed,
+                min(created_at) FILTER (WHERE status='waiting') AS oldest_waiting,
+                count(*) FILTER (WHERE status='done' AND done_at > now() - interval '1 hour')::int AS done_last_hour,
+                count(*) FILTER (WHERE status='done' AND done_at > now() - interval '24 hours')::int AS done_last_day
+         FROM llm_tasks`),
+    many(`SELECT COALESCE(done_by, '(no name)') AS worker,
+                 count(*) FILTER (WHERE status='done')::int AS done,
+                 count(*) FILTER (WHERE status='released')::int AS released,
+                 COALESCE(sum(rejections), 0)::int AS rejections,
+                 avg(extract(epoch FROM done_at - claimed_at)) FILTER (WHERE status='done')::float AS avg_task_s,
+                 percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM done_at - claimed_at)) FILTER (WHERE status='done')::float AS median_task_s,
+                 max(extract(epoch FROM done_at - claimed_at)) FILTER (WHERE status='done')::float AS max_task_s,
+                 COALESCE(sum(result_chars), 0)::bigint AS chars, max(done_at) AS last_done
+          FROM llm_tasks WHERE done_at > now() - $1::interval GROUP BY 1 ORDER BY 1`, [since]),
+    many(`WITH c AS (
+            SELECT worker, at, tool, ok, note,
+                   CASE WHEN lag(at) OVER w IS NULL OR at - lag(at) OVER w > interval '20 minutes' THEN 1 ELSE 0 END AS brk
+            FROM mcp_calls WHERE worker IS NOT NULL AND at > now() - $1::interval WINDOW w AS (PARTITION BY worker ORDER BY at)),
+          r AS (SELECT *, sum(brk) OVER (PARTITION BY worker ORDER BY at) AS run FROM c)
+          SELECT worker, min(at) AS started, max(at) AS ended, extract(epoch FROM max(at) - min(at))::float AS seconds, count(*)::int AS calls,
+                 count(*) FILTER (WHERE tool='submit_task_result' AND ok)::int AS tasks_done,
+                 count(*) FILTER (WHERE tool='submit_task_result' AND NOT ok AND note NOT LIKE 'error:%')::int AS rejected,
+                 count(*) FILTER (WHERE tool='release_task' AND ok)::int AS released,
+                 count(*) FILTER (WHERE NOT ok AND (tool <> 'submit_task_result' OR note LIKE 'error:%'))::int AS errors
+          FROM r GROUP BY worker, run ORDER BY started DESC LIMIT 60`, [since]),
+    many(`SELECT t.id, p.title AS production, t.step, t.operation, t.status, t.done_by, t.claimed_by, t.created_at, t.claimed_at, t.done_at, t.rejections, t.result_chars
+          FROM llm_tasks t LEFT JOIN projects p ON p.id=t.project_id ORDER BY t.id DESC LIMIT 60`),
+  ]);
+  res.json({ days, queue, workers, runs, tasks });
+}));

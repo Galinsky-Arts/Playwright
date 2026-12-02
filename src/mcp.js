@@ -7,7 +7,7 @@
 // The endpoint is switched off until MCP_SECRET is set (at least 24 characters).
 import crypto from 'node:crypto';
 import express from 'express';
-import { many } from './db.js';
+import { many, one, q } from './db.js';
 import { listTasks, getTask, submitTask, releaseTask, workPending, claimTask } from './providers/chatgpt.js';
 import { accessTokenOk, baseUrl } from './oauth.js';
 
@@ -118,6 +118,18 @@ async function callTool(name, a = {}) {
   }
 }
 
+// Every tool call goes into the run log (the ChatGPT page). Calls without a worker name
+// (get_task) are put down to whoever holds the task's claim.
+function logCall(tool, a, out, ok, started, note) {
+  const taskId = Number(a.task_id) || Number(out?.task?.id) || null;
+  (async () => {
+    let worker = a.worker ? String(a.worker).trim().slice(0, 60) : null;
+    if (!worker && taskId) worker = (await one('SELECT claimed_by FROM llm_tasks WHERE id=$1', [taskId]))?.claimed_by || null;
+    await q(`INSERT INTO mcp_calls (worker, tool, task_id, ok, ms, note) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [worker, tool, taskId, ok, Date.now() - started, String(note || '').slice(0, 500)]);
+  })().catch((e) => console.error('mcp log', e.message));
+}
+
 async function handle(msg) {
   const { id, method, params = {} } = msg || {};
   const reply = (result) => ({ jsonrpc: '2.0', id, result });
@@ -139,11 +151,14 @@ async function handle(msg) {
       case 'tools/list': return reply({ tools: TOOLS });
       case 'tools/call': {
         if (!TOOLS.some((t) => t.name === params.name)) return fail(-32602, `Unknown tool: ${params.name}`);
+        const started = Date.now(); const a = params.arguments || {};
         try {
-          const out = await callTool(params.name, params.arguments || {});
+          const out = await callTool(params.name, a);
           const isError = out && out.ok === false;
+          logCall(params.name, a, out, !isError, started, isError ? (out.errors || []).join('; ') : '');
           return reply({ content: [{ type: 'text', text: JSON.stringify(out, null, 1) }], structuredContent: out, isError });
         } catch (e) {
+          logCall(params.name, a, null, false, started, `error: ${e.message}`);
           return reply({ content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true });
         }
       }
