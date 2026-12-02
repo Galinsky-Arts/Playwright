@@ -6,6 +6,15 @@ import { openClipMenu, closeClipMenu } from './clipmenu.js';
 // Rows ("lanes"): one per character, each at its own place left or right, plus any
 // extra rows a character needs for another position; one row for effects, one for music.
 const LANE_H = { voice: 48, sfx: 40, music: 40 };
+// Zoom. Across: 2 to 1,000 pixels per second (at the top, one pixel is a millisecond), on a
+// logarithmic slider so every step feels the same. Down: rows 0.4 to 5 times their height.
+const X_MIN = 2, X_MAX = 1000, Y_MIN = 0.4, Y_MAX = 5;
+const xToSlider = (px) => Math.round((Math.log(px / X_MIN) / Math.log(X_MAX / X_MIN)) * 1000);
+const sliderToX = (v) => X_MIN * (X_MAX / X_MIN) ** (Number(v) / 1000);
+const clampX = (px) => Math.min(X_MAX, Math.max(X_MIN, px));
+const clampY = (y) => Math.min(Y_MAX, Math.max(Y_MIN, y));
+// Ruler labels below a second show tenths or thousandths.
+const rulerLabel = (sec, step) => (step >= 1 ? fmtTime(sec * 1000) : `${fmtTime(Math.floor(sec) * 1000)}.${String(Math.round((sec % 1) * 1000)).padStart(3, '0').slice(0, step >= 0.1 ? 1 : 3)}`);
 const laneOf = (c) => c.params?.lane || (c.track === 'voice' ? (c.character_id ? `c${c.character_id}` : 'voice') : c.track);
 const panText = (p) => (Math.abs(p) < 0.02 ? 'C' : `${p < 0 ? 'L' : 'R'}${Math.round(Math.abs(p) * 100)}`);
 const EMOTIONS = ['', 'neutral', 'happy', 'sad', 'angry', 'fearful', 'disgusted', 'surprised'];
@@ -22,7 +31,8 @@ export async function renderStudio(root, projectId) {
   let lanes = initialLanes;
   window.__spaces = m.spaces || [];
   let clips = initialClips;
-  let pxPerSec = Number(localStorage.getItem('pw.zoom') || 16);
+  let pxPerSec = clampX(Number(localStorage.getItem('pw.zoom') || 16));
+  let yZoom = clampY(Number(localStorage.getItem('pw.yzoom') || 1));
   let selected = null;
   let playhead = 0;
 
@@ -31,7 +41,9 @@ export async function renderStudio(root, projectId) {
       <a class="btn sm" href="#/project/${projectId}">← ${esc(project.title)}</a>
       <button id="play" class="primary">▶ Play</button>
       <span class="time" id="time">0:00</span>
-      <span class="muted small">Zoom</span><input type="range" id="zoom" min="2" max="120" value="${pxPerSec}" style="width:120px">
+      <span class="muted small" title="Ctrl or ⌘ + scroll (or pinch) zooms across, around the pointer">Zoom</span><input type="range" id="zoom" min="0" max="1000" value="${xToSlider(pxPerSec)}" style="width:140px">
+      <button class="sm" id="fit" title="Fit the whole play in the window">Fit</button>
+      <span class="muted small" title="Alt + scroll changes the height of the rows">Height</span><input type="range" id="yzoom" min="${Y_MIN}" max="${Y_MAX}" step="0.1" value="${yZoom}" style="width:100px">
       <span class="grow"></span>
       <span class="small muted" id="status"></span>
       <button id="exp">Export mix</button>
@@ -136,13 +148,13 @@ export async function renderStudio(root, projectId) {
   // ------------------------------------------------------------ timeline
   function drawTimeline() {
     const W = (totalMs() / 1000 + 30) * pxPerSec;
-    const stepSec = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * pxPerSec >= 70) || 900;
+    const stepSec = [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s * pxPerSec >= 70) || 900;
     let ruler = '';
-    for (let s = 0; s * pxPerSec < W; s += stepSec) ruler += `<span style="left:${s * pxPerSec}px">${fmtTime(s * 1000)}</span>`;
+    for (let i = 0; i * stepSec * pxPerSec < W; i++) { const sec = i * stepSec; ruler += `<span style="left:${sec * pxPerSec}px">${rulerLabel(sec, stepSec)}</span>`; }
     let html = `<div class="ruler" id="ruler" style="width:${W}px">${ruler}</div>`;
     const known = new Set(lanes.map((l) => l.id));
     for (const l of lanes) {
-      const h = LANE_H[l.track] || 44;
+      const h = Math.round((LANE_H[l.track] || 44) * yZoom);
       html += `<div class="track ${l.primary ? '' : 'extra'} ${audible(l.id) ? '' : 'silenced'}" style="height:${h + 24}px;width:${W}px"><div class="track-label"><div class="track-head">`
         + `<b title="${esc(l.name)}">${esc(l.name)}</b>`
         + `<button class="tb ${trackState.muted.has(l.id) ? 'on' : ''}" data-mute="${l.id}" title="Mute this row">M</button>`
@@ -195,13 +207,16 @@ export async function renderStudio(root, projectId) {
     if (!en.isIntersecting) return;
     const cv = en.target; io.unobserve(cv);
     const c = clips.find((x) => String(x.id) === cv.dataset.peaks); if (!c) return;
-    const key = `${c.id}:${c.audio_path}`;
-    if (!peakCache.has(key)) peakCache.set(key, api(`/clips/${c.id}/peaks`).catch(() => []));
+    // More waveform detail when zoomed in (peaks per second follow the zoom, 40 to 400).
+    const ps = Math.min(400, Math.max(40, 2 ** Math.ceil(Math.log2(Math.max(1, pxPerSec)))));
+    const key = `${c.id}:${c.audio_path}:${ps}`;
+    if (!peakCache.has(key)) peakCache.set(key, api(`/clips/${c.id}/peaks?ps=${ps}`).catch(() => []));
     const pk = await peakCache.get(key);
-    const r = cv.getBoundingClientRect(); cv.width = r.width; cv.height = r.height;
+    // A canvas cannot be wider than about 32,000 pixels; very wide clips are drawn at most 16,384 wide and stretched.
+    const r = cv.getBoundingClientRect(); cv.width = Math.min(16384, Math.max(1, Math.round(r.width))); cv.height = Math.max(1, Math.round(r.height));
     const g = cv.getContext('2d'); g.fillStyle = '#fff';
     const n = pk.length; if (!n) return;
-    const srcW = c.duration_ms ? (c.duration_ms / span(c)) * cv.width : cv.width;
+    const srcW = c.duration_ms ? Math.max(1, (c.duration_ms / span(c)) * cv.width) : cv.width;
     for (let x = 0; x < cv.width; x++) {
       const v = pk[Math.floor(((x % srcW) / srcW) * n)] || 0;
       const h = v * cv.height * 0.9; g.fillRect(x, (cv.height - h) / 2, 1, h);
@@ -235,11 +250,27 @@ export async function renderStudio(root, projectId) {
   inner.addEventListener('contextmenu', (e) => { const el = e.target.closest('.clip'); if (el) menuAt(e, el.dataset.id); });
   $('#script').addEventListener('contextmenu', (e) => { const el = e.target.closest('[data-sid]'); if (el) menuAt(e, el.dataset.sid); });
 
-  $('#zoom').oninput = (e) => {
-    const centerMs = ((tl.scrollLeft + tl.clientWidth / 2) / pxPerSec) * 1000;
-    pxPerSec = Number(e.target.value); localStorage.setItem('pw.zoom', pxPerSec);
-    drawTimeline(); tl.scrollLeft = (centerMs / 1000) * pxPerSec - tl.clientWidth / 2;
+  // Zoom across, keeping the moment under `anchorPx` (a point in the window) where it is.
+  const zoomX = (px, anchorPx = tl.clientWidth / 2) => {
+    const atMs = ((tl.scrollLeft + anchorPx) / pxPerSec) * 1000;
+    pxPerSec = clampX(px); localStorage.setItem('pw.zoom', pxPerSec);
+    $('#zoom').value = xToSlider(pxPerSec);
+    drawTimeline(); tl.scrollLeft = (atMs / 1000) * pxPerSec - anchorPx;
   };
+  const zoomY = (y) => {
+    const top = tl.scrollTop / yZoom;
+    yZoom = clampY(Math.round(y * 10) / 10); localStorage.setItem('pw.yzoom', yZoom);
+    $('#yzoom').value = yZoom;
+    drawTimeline(); tl.scrollTop = top * yZoom;
+  };
+  $('#zoom').oninput = (e) => zoomX(sliderToX(e.target.value));
+  $('#yzoom').oninput = (e) => zoomY(Number(e.target.value));
+  $('#fit').onclick = () => { zoomX((tl.clientWidth - 40) / (totalMs() / 1000 + 30)); tl.scrollLeft = 0; };
+  // Ctrl/⌘ + scroll (and trackpad pinch) zooms across around the pointer; Alt + scroll zooms the height.
+  tl.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoomX(pxPerSec * Math.exp(-e.deltaY * 0.0025), e.clientX - tl.getBoundingClientRect().left); }
+    else if (e.altKey) { e.preventDefault(); zoomY(yZoom * Math.exp(-(e.deltaY || e.deltaX) * 0.002)); }
+  }, { passive: false });
 
   // ------------------------------------------------------------ script pane
   function drawScript() {

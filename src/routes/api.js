@@ -261,7 +261,9 @@ api.delete('/clips/:id', wrap(async (req, res) => {
 api.get('/clips/:id/peaks', wrap(async (req, res) => {
   const c = await one('SELECT audio_path FROM clips WHERE id=$1', [id(req)]);
   if (!c?.audio_path) return res.json([]);
-  res.set('Cache-Control', 'private, max-age=86400').json(await peaks(c.audio_path));
+  // Peaks per second (40 by default; up to 400 for a zoomed-in waveform).
+  const ps = Math.min(400, Math.max(10, Number(req.query.ps) || 40));
+  res.set('Cache-Control', 'private, max-age=86400').json(await peaks(c.audio_path, ps));
 }));
 api.post('/projects/:id/relayout', wrap(async (req, res) => { res.json({ length_ms: await layout(id(req)) }); }));
 
