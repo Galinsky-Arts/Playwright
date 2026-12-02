@@ -19,6 +19,7 @@ export const PRICES = {
     // per million tokens: input, output; web search per request
     'claude-opus-5-5': { in: 4, out: 20, cacheRead: 0.2, cacheWrite: 5 },
     'claude-sonnet-5-5': { in: 2, out: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+    'claude-haiku-5-5': { in: 0.1, out: 0.5, cacheRead: 0.01, cacheWrite: 0.125 }, // prompts up to 100K tokens
     webSearch: 0.01,
   },
   fish: {

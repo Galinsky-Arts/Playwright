@@ -22,7 +22,8 @@ function strictify(s) {
 }
 
 // Common request settings: server-side fallback if a request is declined.
-const common = { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
+// Haiku has no server-side fallback, so it is sent without one.
+const common = (model) => (String(model).startsWith('claude-haiku') ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
 
 async function charge(msg, model, operation) {
   const u = msg.usage || {};
@@ -46,7 +47,7 @@ function check(msg) {
 export async function structured({ system, prompt, schema, model = config.llmModel, maxTokens = 64000, effort = 'medium', operation = 'writing' }) {
   await guard(0.05);
   const msg = await api().beta.messages.stream({
-    ...common, model, max_tokens: maxTokens, system,
+    ...common(model), model, max_tokens: maxTokens, system,
     messages: [{ role: 'user', content: prompt }],
     output_config: { effort, format: { type: 'json_schema', schema: strictify(schema) } },
   }).finalMessage();
@@ -63,7 +64,7 @@ export async function research({ system, prompt, model = config.researchModel, m
   for (let turn = 0; turn < 5; turn++) {
     await guard(0.2);
     const msg = await api().beta.messages.stream({
-      ...common, model, max_tokens: 32000, system, messages,
+      ...common(model), model, max_tokens: 32000, system, messages,
       output_config: { effort },
       tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: maxUses }],
     }).finalMessage();
