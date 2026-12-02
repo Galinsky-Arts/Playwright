@@ -137,11 +137,17 @@ async function archiveFile(c) {
   return { url: `${ARCHIVE}/download/${encodeURIComponent(c.archiveId)}/${f.name.split('/').map(encodeURIComponent).join('/')}`, duration: f.length ? Number(f.length) : null };
 }
 
+// The playable address of a candidate (Internet Archive items get theirs from the item's file list).
+export async function resolveUrl(c) {
+  if (!c.url && c.archiveId) Object.assign(c, await archiveFile({ ...c }));
+  return c.url;
+}
+
 const SEARCH = { openverse: openverseSearch, commons: commonsSearch, archive: archiveSearch };
 
 // ------------------------------------------------------------------ choosing a recording
 const QUERY_SCHEMA = { type: 'object', properties: { queries: { type: 'array', items: { type: 'string' } } }, required: ['queries'] };
-const PICK_SCHEMA = { type: 'object', properties: { index: { type: 'integer' }, reason: { type: 'string' } }, required: ['index', 'reason'] };
+const PICK_SCHEMA = { type: 'object', properties: { index: { type: 'integer' }, reason: { type: 'string' }, alternatives: { type: 'array', items: { type: 'integer' }, description: 'up to 8 more usable candidates, best first' } }, required: ['index', 'reason'] };
 
 // Gathers candidates for a cue from every source, using the queries in order until there are enough.
 export async function gather(kind, queries, { want = 24, perSource = 12 } = {}) {
@@ -178,8 +184,8 @@ async function structured(opts) {
   }
 }
 
-async function pick(kind, prompt, seconds) {
-  const { queries } = await structured({
+export async function pick(kind, prompt, seconds, { queries: given } = {}) {
+  const { queries } = given?.length ? { queries: given } : await structured({
     system: 'You find recordings in public-domain audio archives for a radio drama: Freesound and Wikimedia Commons (sound effects, field recordings, modern public-domain music) and the Internet Archive\'s early records (78rpm discs from the 1890s to the 1920s: marches, waltzes, opera, hymns, popular songs, dance bands, classical works).',
     prompt: kind === 'music'
       ? `Write 5 search queries (1-4 words each) for a REAL piece, genre or tradition that suits this music cue. Name specific period-appropriate composers and works where you can (e.g. "Handel Water Music", "Sousa march", "fife and drum", "string quartet", "harpsichord"), from the most fitting to the most general. Plain words only, no quotation marks or operators.\nCue: "${prompt}"`
@@ -191,15 +197,21 @@ async function pick(kind, prompt, seconds) {
   const { candidates, errors } = await gather(kind, clean);
   if (!candidates.length && errors.length) throw new Error(`The public-domain library could not be searched: ${errors.join('; ').slice(0, 400)}`);
   if (!candidates.length) throw Object.assign(new Error(`No public-domain recording found for "${String(prompt).slice(0, 80)}"`), { skippable: true, permanent: true });
-  const { index, reason } = await structured({
+  const { index, reason, alternatives } = await structured({
     system: 'You choose recordings for a period radio drama. A reasonable approximation is fine: it only has to suit the moment and not jar. Reject only what is plainly anachronistic (e.g. modern instruments, engines, synthesizers, for a period piece), spoken-word, or unrelated. Prefer clean recordings of about the needed length.',
-    prompt: `Cue (${kind}, about ${Math.round(seconds)} s): "${prompt}"\n\nCandidates:\n${candidates.map((c, i) => `[${i}] ${c.title} | ${c.source}${c.year ? `, ${c.year}` : ''} | ${c.description || ''} | ${c.duration ? `${Math.round(c.duration)} s` : 'length unknown'}`).join('\n')}\n\nGive the index of the best usable recording, or -1 only if every candidate would clearly be wrong.`,
+    prompt: `Cue (${kind}, about ${Math.round(seconds)} s): "${prompt}"\n\nCandidates:\n${candidates.map((c, i) => `[${i}] ${c.title} | ${c.source}${c.year ? `, ${c.year}` : ''} | ${c.description || ''} | ${c.duration ? `${Math.round(c.duration)} s` : 'length unknown'}`).join('\n')}\n\nGive the index of the best usable recording, or -1 only if every candidate would clearly be wrong. Also list up to 8 other usable candidates, best first, as alternatives someone could swap in.`,
     schema: PICK_SCHEMA, maxTokens: 2000, operation: 'library_search',
     fake: () => ({ index: 0, reason: 'test mode' }),
   });
   if (index < 0 || !candidates[index]) throw Object.assign(new Error(`Nothing in the public-domain library fits "${String(prompt).slice(0, 80)}" (${reason})`), { skippable: true, permanent: true });
-  return candidates[index];
+  // The runners-up are kept with the cue, so another recording can be swapped in from the studio.
+  const ranked = [...new Set((alternatives || []).filter((i) => i !== index && candidates[i]))].map((i) => candidates[i]);
+  const rest = candidates.filter((c, i) => i !== index && !ranked.includes(c));
+  return Object.assign(candidates[index], { alternatives: [...ranked, ...rest].slice(0, 12).map(describe) });
 }
+
+// What the studio needs to show, preview and later fetch a candidate (no audio).
+export const describe = (c) => ({ title: c.title, artist: c.artist, license: c.license, url: c.url, page: c.page, source: c.source, year: c.year, duration: c.duration, archiveId: c.archiveId, description: String(c.description || '').slice(0, 200) });
 
 // ------------------------------------------------------------------ fetching and fitting to length
 // Files are paced by the host that serves them (all Wikimedia traffic shares one gate), and a
@@ -237,8 +249,14 @@ export async function fit(raw, srcExt, seconds, { loop = false } = {}) {
 
 export async function fromLibrary(kind, { prompt, seconds, loop = false }) {
   const c = await pick(kind, prompt, seconds);
+  return { ...(await fromCandidate(kind, c, { seconds, loop })), alternatives: c.alternatives || [] };
+}
+
+// One particular recording (a candidate from a search), fetched and fitted to length.
+export async function fromCandidate(kind, cand, { seconds, loop = false }) {
+  const c = { ...cand };
   const raw = await download(c);
   const ext = (/\.(mp3|ogg|oga|flac|wav|opus|webm)$/i.exec(new URL(c.url).pathname) || ['.mp3'])[0];
   const buffer = await fit(raw, ext, seconds, { loop: loop && kind === 'sfx' });
-  return { buffer, ext: 'mp3', credit: { title: c.title, artist: c.artist, license: c.license, url: c.page, source: c.source } };
+  return { buffer, ext: 'mp3', credit: { title: c.title, artist: c.artist, license: c.license, url: c.page, source: c.source }, chosen: describe(c) };
 }

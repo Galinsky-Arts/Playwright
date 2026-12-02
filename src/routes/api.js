@@ -18,8 +18,11 @@ import { LICENCES, LICENCES_CHECKED } from '../licences.js';
 import { save as saveBlob } from '../storage.js';
 import { searchAll, fetchText, fetchResearchSource, parseSourceList } from '../sources.js';
 import { listLogins, saveLogin, deleteLogin } from '../sitelogins.js';
+import { clipMenu } from '../clipmenu.js';
 
 export const api = express.Router();
+// The studio's right-click clip menu (src/clipmenu.js).
+api.use(clipMenu);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 10 } });
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
   console.error(req.method, req.path, e);
