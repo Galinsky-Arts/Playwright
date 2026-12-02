@@ -5,6 +5,7 @@ import { enqueue, register } from '../jobs.js';
 import { STEP_DEFS, stepsFor } from './steps.js';
 import { current } from '../costs.js';
 import { parkStep, forgetAnswers } from '../providers/chatgpt.js';
+import { stepEvent } from './stepevents.js';
 
 export async function initSteps(projectId, kind, modes = {}, mode = 'adapt') {
   const keys = stepsFor(kind, mode);
@@ -45,10 +46,12 @@ export async function completeStep(projectId, key, message = 'Done') {
   if (!s || !['running', 'queued'].includes(s.status)) return;
   if (s.mode === 'manual') {
     await setStep(projectId, key, { status: 'review', progress: 1, message: `${message} — waiting for your review`, finished_at: new Date() });
+    await stepEvent(projectId, key, 'review');
     await q(`UPDATE projects SET status='waiting', updated_at=now() WHERE id=$1`, [projectId]);
     await log(projectId, `${STEP_DEFS[key].label}: ready for your review.`);
   } else {
     await setStep(projectId, key, { status: 'done', progress: 1, message, finished_at: new Date() });
+    await stepEvent(projectId, key, 'done');
     await log(projectId, `${STEP_DEFS[key].label}: ${message}`);
     await advance(projectId);
   }
@@ -56,6 +59,7 @@ export async function completeStep(projectId, key, message = 'Done') {
 
 export async function failStep(projectId, key, err) {
   await setStep(projectId, key, { status: 'failed', error: String(err.message || err).slice(0, 2000), message: 'Failed' });
+  await stepEvent(projectId, key, 'failed');
   await q(`UPDATE projects SET status='failed', updated_at=now() WHERE id=$1`, [projectId]);
   await log(projectId, `${STEP_DEFS[key]?.label || key} failed: ${err.message || err}`, 'error');
 }
@@ -64,6 +68,7 @@ export async function approve(projectId, key) {
   const s = await one('SELECT status FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
   if (s?.status !== 'review') throw new Error('that step is not waiting for review');
   await setStep(projectId, key, { status: 'done', message: 'Approved' });
+  await stepEvent(projectId, key, 'done');
   await advance(projectId);
 }
 
@@ -91,8 +96,10 @@ export async function settleFanout(projectId, key) {
                               count(*) FILTER (WHERE status='failed')::int AS failed, count(*)::int AS total
                        FROM clips WHERE project_id=$1 AND track = ANY($2)`, [projectId, def.tracks]);
   await setStep(projectId, key, { progress: c.total ? (c.total - c.open) / c.total : 1, message: `${c.total - c.open} of ${c.total} generated${c.failed ? `, ${c.failed} failed` : ''}${c.worker ? `; ${c.worker} waiting for your GPU voice worker (start it in Kaggle or Colab: see workers/README.md)` : ''}` });
-  if (c.open > 0) return;
+  // Still generating; or, when every remaining clip waits for the GPU voice worker, blocked on it.
+  if (c.open > 0) return stepEvent(projectId, key, c.open === c.worker ? 'worker' : 'running');
   if (c.awaiting > 0) {
+    await stepEvent(projectId, key, 'review');
     // Everything we can generate is done; the rest comes from the Fish Audio app.
     await setStep(projectId, key, { status: 'review', message: `${c.awaiting} lines are waiting for you: download each character's script, generate it in the Fish Audio app, then upload the audio in the cast list. The step finishes by itself once all are uploaded.` });
     await q(`UPDATE projects SET status='waiting', updated_at=now() WHERE id=$1`, [projectId]);
@@ -116,6 +123,7 @@ register('step', async ({ projectId, key }) => {
   const cur = await one('SELECT status FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
   if (!cur || !['queued', 'running'].includes(cur.status)) return;
   await setStep(projectId, key, { status: 'running', started_at: new Date(), message: 'Working…', error: null });
+  await stepEvent(projectId, key, 'running');
   await log(projectId, `${def.label}: started.`);
   const progress = (frac, message) => setStep(projectId, key, { progress: frac, message });
   // A production that uses ChatGPT stops here when a request is waiting for ChatGPT; the

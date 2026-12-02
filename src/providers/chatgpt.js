@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import { q, one, log } from '../db.js';
 import { current } from '../costs.js';
 import { conform } from './conform.js';
+import { stepEvent } from '../pipeline/stepevents.js';
 
 export const CHATGPT_STEPS = new Set(['brief', 'source', 'research', 'dialect', 'adapt', 'cast', 'write']);
 
@@ -75,6 +76,7 @@ export async function parkStep(projectId, key, taskId) {
   // Anything else this step was waiting on came from an earlier run that asked differently.
   await q(`UPDATE llm_tasks SET status='stale', updated_at=now() WHERE project_id=$1 AND step=$2 AND status='waiting' AND id<>$3`, [projectId, key, taskId]);
   const t = await one('SELECT operation, kind FROM llm_tasks WHERE id=$1', [taskId]);
+  await stepEvent(projectId, key, 'waiting_llm', taskId);
   await q(`UPDATE steps SET status='waiting_llm', message=$3 WHERE project_id=$1 AND key=$2`,
     [projectId, key, `Waiting for ChatGPT: task #${taskId} (${t?.operation || t?.kind || 'writing'})`]);
   await q(`UPDATE projects SET status='waiting', updated_at=now() WHERE id=$1 AND status <> 'paused'`, [projectId]);
