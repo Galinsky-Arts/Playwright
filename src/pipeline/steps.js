@@ -59,6 +59,9 @@ export function defaultSettings(kind) {
     // How the period accent is voiced (see src/pipeline/dialect.js): auto picks the most
     // accurate method the voice engine supports, else the closest British accent.
     accentMethod: 'auto',
+    // Who does the writing and research: 'anthropic' (paid per call, runs straight through)
+    // or 'chatgpt' (your ChatGPT Business agent, through the MCP endpoint; see src/mcp.js).
+    llmProvider: process.env.DEFAULT_LLM_PROVIDER === 'chatgpt' ? 'chatgpt' : 'anthropic',
     // No post-processing: clips are mixed exactly as generated (each studio row panned).
     // The golden-age radio sound is designed into the voices instead: the announcer by
     // default ('announcer'), or every character ('all'), or none ('none').
@@ -344,7 +347,7 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
       schema: { type: 'object', properties: { voices: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, voice_brief: { type: 'string' } }, required: ['name', 'voice_brief'] } } }, required: ['voices'] },
       operation: 'cast_plan', maxTokens: 32000,
       fake: () => ({ voices: planned.map((x, k) => ({ name: x.name, voice_brief: `Test voice ${k}` })) }),
-    }).catch((e) => { log(`Casting plan skipped: ${e.message}`); return { voices: [] }; });
+    }).catch((e) => { gen.passWaiting(e); log(`Casting plan skipped: ${e.message}`); return { voices: [] }; });
     for (const v of plan.voices || []) {
       const key = String(v.name).toLowerCase();
       const a = accentFor(dialect, v.name);
@@ -398,7 +401,7 @@ Their voice and accent: ${prof.voice_brief || ''}
     schema: { type: 'object', properties: { passage: { type: 'string' } }, required: ['passage'] },
     operation: 'voice_reference_text', maxTokens: 8000,
     fake: () => ({ passage: P.previewLine(name, research, project) }),
-  }).catch(() => ({ passage: P.previewLine(name, research, project) }));
+  }).catch((e) => { gen.passWaiting(e); return { passage: P.previewLine(name, research, project) }; });
   try {
     await progress(`Designing the voice for ${name}`);
     const d = await designWithFallbacks(s.voiceProvider, { name, work, brief, prof, isNarrator, previewText: ref.passage, log });

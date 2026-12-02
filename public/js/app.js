@@ -174,6 +174,11 @@ async function renderHome() {
       <textarea id="rsources" style="min-height:70px" placeholder="https://pam-em80.onrender.com/... the case this play is about"></textarea>
       <p class="tiny muted" style="margin:4px 0 0">Research reads these first and treats them as the primary record. For password-protected sites like PAM, save the password under <a href="#/logins">Site logins</a> so the server can get in.</p>
       <label>Email the finished file to</label><input id="email" type="email" value="${esc(d.email || localStorage.getItem('pw.email') || '')}">
+      <label>Writing and research done by</label>
+      <select id="llmProvider" style="width:auto;max-width:100%">
+        <option value="anthropic" ${d.llmProvider !== 'chatgpt' ? 'selected' : ''}>Anthropic (Claude): runs straight through, paid per call</option>
+        <option value="chatgpt" ${d.llmProvider === 'chatgpt' ? 'selected' : ''}>ChatGPT Business, through the Playwright app: no per-call cost; each writing step waits for your ChatGPT agent</option>
+      </select>
       <div class="card sponsor-box" style="margin-top:14px">
         <h2 style="margin:0 0 4px">Sponsorship</h2>
         <p class="tiny muted" style="margin:0 0 6px">The announcer opens the broadcast with the production company, the title and these sponsors, and thanks them at the close.</p>
@@ -214,7 +219,7 @@ async function renderHome() {
       const v = (id) => app.querySelector(`#${id}`);
       const email = v('email').value.trim(); localStorage.setItem('pw.email', email);
       const settings = {
-        voiceProvider: v('voiceProvider').value, intensity: v('intensity').value,
+        voiceProvider: v('voiceProvider').value, intensity: v('intensity').value, llmProvider: v('llmProvider')?.value || d.llmProvider || 'anthropic',
         musicProvider: v('musicProvider')?.value || d.musicProvider, musicFallback: v('musicFallback') ? v('musicFallback').value : (d.musicFallback || ''),
         music: v('music') ? v('music').checked : d.music, musicFromBrief: false,
         reuseBankVoices: v('reuse').checked, email,
@@ -270,7 +275,7 @@ async function renderProject(id) {
       <div class="card"><h2>Production steps</h2><div class="steps">
         ${d.steps.map((s, i) => `<div class="step ${s.status} ${current?.key === s.key ? 'active' : ''}">
           <span class="num">${s.status === 'done' ? '✓' : s.status === 'failed' ? '!' : i + 1}</span>
-          <div><div class="row" style="gap:8px"><b style="cursor:pointer" data-view="${s.key}">${esc(m.steps[s.key].label)}</b><span class="pill ${s.status}">${s.status === 'review' ? 'your review' : s.status}</span></div>
+          <div><div class="row" style="gap:8px"><b style="cursor:pointer" data-view="${s.key}">${esc(m.steps[s.key].label)}</b><span class="pill ${s.status === 'waiting_llm' ? 'review' : s.status}">${s.status === 'review' ? 'your review' : s.status === 'waiting_llm' ? 'waiting for ChatGPT' : s.status}</span></div>
             <div class="small muted">${esc(s.message || m.steps[s.key].help)}</div>
             ${['running', 'queued'].includes(s.status) ? `<div class="bar"><i style="width:${Math.round((s.progress || 0) * 100)}%"></i></div>` : ''}
             ${s.error ? `<div class="error">${esc(s.error)}</div>` : ''}</div>
@@ -604,7 +609,7 @@ async function renderCosts() {
 // ------------------------------------------------------------------ Method Archive
 // Methods are saved once and locked. When one is saved, the app turns it into a fixed
 // step-by-step writing process, used whenever a production is written with it.
-const STATUS_TEXT = { new: 'queued', systematizing: 'building its process…', ready: 'process ready', failed: 'process failed' };
+const STATUS_TEXT = { new: 'queued', systematizing: 'building its process…', waiting_chatgpt: 'waiting for ChatGPT', ready: 'process ready', failed: 'process failed' };
 const list = (title, items) => (items?.length ? `<h4 style="margin:12px 0 4px">${title}</h4><ul class="small">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
 
 async function renderMethods(openId) {

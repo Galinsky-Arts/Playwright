@@ -153,7 +153,7 @@ export async function runDialect({ project, progress, log }) {
       prompt: `List every rhyming pair at the ends of verse lines in this part of "${project.plan?.brief?.title}" by ${project.plan?.brief?.author} (couplets, epigraphs, songs, prologues). Skip identical words. Mark whether each pair still rhymes in modern standard English and, if not, what period pronunciation would make it rhyme.\n\n"""${part}"""`,
       schema: RHYME_SCHEMA, operation: 'dialect_rhymes', maxTokens: 16000,
       fake: () => ({ rhymes: [{ a: 'join', b: 'line', context: 'test', modern_rhyme: false, implies: 'oi as [əɪ]' }] }),
-    }).catch((e) => { log(`Rhyme scan of part ${i + 1} skipped: ${e.message}`, 'warn'); return { rhymes: [] }; });
+    }).catch((e) => { gen.passWaiting(e); log(`Rhyme scan of part ${i + 1} skipped: ${e.message}`, 'warn'); return { rhymes: [] }; });
     rhymes.push(...out.rhymes);
   }
   const telling = rhymes.filter((x) => !x.modern_rhyme);
@@ -194,7 +194,7 @@ export async function runDialect({ project, progress, log }) {
       prompt: `Adopted features (apply each only to the tiers listed):\n${adopted.map((f) => `- ${f.id} [${f.tiers.join(', ')}]: ${f.name}. Rule: ${f.rule}. ${f.ipa_modern} → ${f.ipa_period}. e.g. ${f.examples.slice(0, 3).join('; ')}`).join('\n')}\n\nFor each line below, list every word that one of the features applies to for that speaker's tier (a word affected by several features appears once, with all of them in its IPA; feature = the main one). Lines with no affected words: return an empty list.\n\n${batch.map((l, k) => `${k + 1}. [tier: ${tierOf.get(String(l.name).toLowerCase()) || spec.tiers[0]?.id}] ${l.text}`).join('\n')}`,
       schema: ANNOTATE_SCHEMA, operation: 'dialect_annotate', maxTokens: 32000,
       fake: () => ({ lines: batch.map((_, k) => ({ n: k + 1, words: [] })) }),
-    }).catch((e) => { log(`Annotation of speeches ${i + 1}–${i + batch.length} failed: ${e.message}`, 'warn'); return { lines: [] }; });
+    }).catch((e) => { gen.passWaiting(e); log(`Annotation of speeches ${i + 1}–${i + batch.length} failed: ${e.message}`, 'warn'); return { lines: [] }; });
     for (const a of out.lines) {
       const l = batch[a.n - 1];
       if (!l) continue;

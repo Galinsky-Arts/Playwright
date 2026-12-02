@@ -29,6 +29,15 @@ The **studio** is a multitrack timeline. Click any clip to change its words or d
 
 Music and sound effects come from the public-domain library unless a production chooses a generator. The library keeps only public-domain and CC0 recordings (set `LIBRARY_ALLOW_ATTRIBUTION=1` to also accept CC BY and CC BY-SA, with credit) and keeps a credit line for every recording it uses. Dated 78rpm records are public domain in the United States only; set `LIBRARY_US_PUBLIC_DOMAIN=0` to leave them out for worldwide distribution. `LIBRARY_SOURCES` limits the sources (a comma-separated subset of `openverse,commons,archive`). When the library has nothing that fits a cue, the cue is left silent, unless the production (or `DEFAULT_MUSIC_FALLBACK` / `DEFAULT_SFX_FALLBACK`) names a generator to make it instead. `DEFAULT_MUSIC_PROVIDER` and `DEFAULT_SFX_PROVIDER` change the default source.
 
+## ChatGPT as the writer (MCP)
+
+A production can have its writing and research done by ChatGPT Business instead of Anthropic: choose "ChatGPT Business" under "Writing and research done by" on the new-production form (or set `DEFAULT_LLM_PROVIDER=chatgpt`). Its writing steps (brief, source, research, speech and dialect, adapt, cast, write) then park each request as a task and wait. A ChatGPT workspace agent connected to Playwright's MCP endpoint claims each task, does it and submits the result; the step then continues by itself. `METHODS_LLM_PROVIDER=chatgpt` does the same for building Method Archive processes. The audio steps keep their few small language-model calls on Anthropic.
+
+- Endpoint: `https://<site>/mcp/<MCP_SECRET>` (for ChatGPT's "No authentication" option), or `https://<site>/mcp` with `Authorization: Bearer <MCP_SECRET>`. Off until `MCP_SECRET` (at least 24 characters) is set.
+- Tools: `claim_next_task`, `get_task`, `submit_task_result`, `release_task` (hand a task back to Anthropic), `list_waiting_tasks`, `list_productions`.
+- Several ChatGPT accounts can share the work. Each gives its own worker name. A claim lasts 50 minutes (`MCP_CLAIM_MINUTES`), one task per worker at a time, and only the claimant can answer it, so no work is done twice. The next task comes from the production that has waited longest, so many productions are served in turn. `MCP_WORKER_HOURLY_LIMIT` optionally caps the tasks one worker finishes in an hour.
+- Answers are checked against the request's JSON schema; a rejected answer comes back with the errors to fix. "Redo" on a step asks ChatGPT afresh.
+
 Other settings: `DATABASE_URL` (Postgres), `SITE_PASSWORD`, `SESSION_SECRET`, `PUBLIC_URL`, `DEFAULT_EMAIL`, `JOB_CONCURRENCY`.
 Audio is stored in Postgres (table `blobs`) and cached on local disk, so it survives restarts on hosts without a persistent disk.
 

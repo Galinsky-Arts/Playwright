@@ -2,6 +2,7 @@
 // FAKE_PROVIDERS=1 so the whole pipeline can run in tests without keys.
 import { config } from '../config.js';
 import * as llm from './anthropic.js';
+import * as chatgpt from './chatgpt.js';
 import * as voices from './voices.js';
 import * as scape from './soundscape.js';
 import { run } from '../audio.js';
@@ -12,11 +13,17 @@ import { record, guard, PRICES } from '../costs.js';
 
 const fake = () => config.fakeProviders;
 
+// A production (or the Method Archive) set to use ChatGPT hands its language-model work to
+// ChatGPT through the MCP endpoint and waits for it; see ./chatgpt.js. Everything else goes
+// to Anthropic.
+export { passWaiting } from './chatgpt.js';
 export async function structured(opts) {
+  if (!fake() || process.env.FAKE_CHATGPT === '1') { const r = await chatgpt.viaChatGPT('structured', opts); if (r) return r.value; }
   if (fake()) { if (!opts.fake) throw new Error('no fake for this call'); return opts.fake(); }
   return llm.structured(opts);
 }
 export async function research(opts) {
+  if (!fake() || process.env.FAKE_CHATGPT === '1') { const r = await chatgpt.viaChatGPT('research', opts); if (r) return r.value; }
   if (fake()) return { text: `Research notes (test mode) for: ${opts.prompt.slice(0, 200)}`, sources: [] };
   return llm.research(opts);
 }
