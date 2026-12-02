@@ -10,6 +10,7 @@ import { loginHandler, requireAuth, isAuthed, checkSigned } from './auth.js';
 import { ensureLocal, mimeOf } from './storage.js';
 import { api } from './routes/api.js';
 import { mcp } from './mcp.js';
+import { oauth } from './oauth.js';
 import './pipeline/runner.js';
 import './pipeline/clips.js';
 
@@ -36,7 +37,9 @@ app.get('/dl/render/:id', async (req, res) => {
   res.download(await ensureLocal(r.path), `${(r.title || 'production').replace(/[^\w\- ]+/g, '')}.mp3`);
 });
 
-// ChatGPT's MCP connection (its own secret, not the site password): see src/mcp.js.
+// ChatGPT's MCP connection (its own secret or OAuth sign-in, not the site password): see
+// src/mcp.js and src/oauth.js.
+app.use(oauth);
 app.use(mcp);
 
 app.use(requireAuth);
