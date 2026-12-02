@@ -47,11 +47,30 @@ export async function regenerate(clipId) {
   await enqueue('clip', { clipId, stepKey: null, relayout: true, maxAttempts: 3 }, { projectId: c.project_id });
 }
 
+// The prompt, length and looping of a music or sound-effect cue, as the pipeline makes it
+// (shared with the studio's clip menu, so a swapped-in recording is cut the same way).
+export function soundArgs(clip, project) {
+  const p = clip.params || {};
+  if (clip.track === 'sfx') {
+    const seconds = clip.kind === 'ambience' ? Math.max(p.seconds || 15, 10) : p.seconds || 4;
+    // Ambience runs under a scene, so it is made as a seamless loop; an effect is short.
+    const ambience = clip.kind === 'ambience';
+    return { kind: 'sfx', prompt: clip.text, seconds: ambience ? Math.min(seconds, 30) : Math.min(seconds, 8), loop: ambience };
+  }
+  const seconds = p.target_ms ? Math.ceil(p.target_ms / 1000) : p.seconds || (p.role === 'theme' ? 25 : p.role === 'sting' ? 4 : p.role === 'bed' ? 60 : 10);
+  // Every cue carries the production's period palette and the styles it must avoid.
+  const pal = project.research?.music || {};
+  const prompt = `${clip.text}. Instrumental, acoustic${pal.palette ? `, period instruments only: ${pal.palette}` : ', period instruments only'}. No synthesizers, electronic sounds, drum kit, pop, jazz or bossa nova${pal.avoid ? `; avoid ${pal.avoid}` : ''}.`;
+  return { kind: 'music', prompt, seconds: p.role === 'bed' ? seconds : Math.min(seconds, p.role === 'theme' ? 20 : p.role === 'transition' ? 10 : 5), loop: false };
+}
+
 async function produce(clip, project) {
   const s = project.settings || {};
   const p = clip.params || {};
   if (clip.track === 'voice') {
-    const voice = await one(`SELECT v.* FROM characters c JOIN voices v ON v.id = c.voice_id WHERE c.id=$1`, [clip.character_id]);
+    // A line can be given its own voice from the studio (params.voice_override), for this line only.
+    const voice = p.voice_override ? await one('SELECT * FROM voices WHERE id=$1', [p.voice_override])
+      : await one(`SELECT v.* FROM characters c JOIN voices v ON v.id = c.voice_id WHERE c.id=$1`, [clip.character_id]);
     if (!voice) throw Object.assign(new Error(`No voice is assigned to ${p.character_name || 'this character'}. Assign one in the cast list.`), { permanent: true });
     const ch = await one('SELECT performance FROM characters WHERE id=$1', [clip.character_id]);
     const text = clip.text;
@@ -73,22 +92,13 @@ async function produce(clip, project) {
     const out = await gen.speak(voice, { text, direction: clip.direction, emotion: clip.emotion, pronMode: method, params: { ...params, nonverbal: p.nonverbal, pron: p.pron, accent_tag: ch?.performance?.accent_tag } });
     return ingest(out.buffer, out.ext, `projects/${project.id}/voice`, { speech: true });
   }
-  if (clip.track === 'sfx') {
-    const seconds = clip.kind === 'ambience' ? Math.max(p.seconds || 15, 10) : p.seconds || 4;
-    // Ambience runs under a scene, so it is made as a seamless loop; an effect is short.
-    const ambience = clip.kind === 'ambience';
-    const out = await soundFor('sfx', s.sfxProvider || 'commons', s.sfxFallback, { prompt: clip.text, seconds: ambience ? Math.min(seconds, 30) : Math.min(seconds, 8), loop: ambience }, project, clip);
+  if (clip.track === 'sfx' || clip.track === 'music') {
+    const a = soundArgs(clip, project);
+    // A cue can be given its own source from the studio (params.provider_override): a generator, or the library.
+    const provider = p.provider_override || (a.kind === 'sfx' ? s.sfxProvider : s.musicProvider) || 'commons';
+    const out = await soundFor(a.kind, provider, a.kind === 'sfx' ? s.sfxFallback : s.musicFallback, { prompt: a.prompt, seconds: a.seconds, loop: a.loop }, project, clip);
     if (out.rewrittenPrompt) await log(project.id, `The sound generator's content filter refused "${clip.text.slice(0, 80)}"; made it from a reworded prompt: "${out.rewrittenPrompt.slice(0, 120)}"`, 'warn');
-    return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/sfx`)), credit: out.credit };
-  }
-  if (clip.track === 'music') {
-    const seconds = p.target_ms ? Math.ceil(p.target_ms / 1000) : p.seconds || (p.role === 'theme' ? 25 : p.role === 'sting' ? 4 : p.role === 'bed' ? 60 : 10);
-    // Every cue carries the production's period palette and the styles it must avoid.
-    const pal = project.research?.music || {};
-    const prompt = `${clip.text}. Instrumental, acoustic${pal.palette ? `, period instruments only: ${pal.palette}` : ', period instruments only'}. No synthesizers, electronic sounds, drum kit, pop, jazz or bossa nova${pal.avoid ? `; avoid ${pal.avoid}` : ''}.`;
-    const out = await soundFor('music', s.musicProvider || 'commons', s.musicFallback, { prompt, seconds: p.role === 'bed' ? seconds : Math.min(seconds, p.role === 'theme' ? 20 : p.role === 'transition' ? 10 : 5) }, project, clip);
-    if (out.rewrittenPrompt) await log(project.id, `The sound generator's content filter refused "${clip.text.slice(0, 80)}"; made it from a reworded prompt: "${out.rewrittenPrompt.slice(0, 120)}"`, 'warn');
-    return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/music`)), credit: out.credit };
+    return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/${a.kind}`)), credit: out.credit, alternatives: out.alternatives, chosen: out.chosen };
   }
   throw new Error(`unknown track ${clip.track}`);
 }
@@ -106,6 +116,8 @@ register('clip', async ({ clipId, stepKey, relayout }) => {
   await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now(),
              params = CASE WHEN $5::jsonb IS NULL THEN params - 'credit' ELSE params || jsonb_build_object('credit', $5::jsonb) END WHERE id=$1`,
     [clipId, res.path, res.durationMs, JSON.stringify(takes), res.credit ? JSON.stringify(res.credit) : null]);
+  // A library pick keeps its runners-up, so the studio can swap one in at once.
+  if (res.alternatives) await q(`UPDATE clips SET params = params || jsonb_build_object('alternatives', $2::jsonb, 'chosen', $3::jsonb) WHERE id=$1`, [clipId, JSON.stringify(res.alternatives), JSON.stringify(res.chosen || null)]);
   if (relayout) await layout(clip.project_id);
   if (stepKey) await settleFanout(clip.project_id, stepKey);
 });
