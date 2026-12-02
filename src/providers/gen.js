@@ -61,7 +61,15 @@ export async function designVoice(provider, args) {
   // built-in voices only.
   const gpu = await import('../gpuvoices.js');
   if (gpu.isGpu(provider)) {
-    if (provider === 'orpheus') return { providerVoiceId: gpu.makeSpec({ name: gpu.orpheusVoice(args.description) }), sample: null, sampleExt: 'wav', stock: true };
+    if (provider === 'orpheus') {
+      // Eight built-in voices: each character gets the one of its sex least used in this production.
+      const { current } = await import('../costs.js');
+      const { many } = await import('../db.js');
+      const pid = current().projectId;
+      const used = pid ? (await many(`SELECT v.provider_voice_id FROM project_cast pc JOIN characters c ON c.id=pc.character_id JOIN voices v ON v.id=c.voice_id
+                                      WHERE pc.project_id=$1 AND v.provider='orpheus'`, [pid])).map((r) => gpu.voiceSpec({ provider_voice_id: r.provider_voice_id }).name) : [];
+      return { providerVoiceId: gpu.makeSpec({ name: gpu.orpheusVoice(args.description, used) }), sample: null, sampleExt: 'wav', stock: true };
+    }
     const refProvider = gpu.referenceProvider(voices.available);
     if (!refProvider) throw Object.assign(new Error(`${provider} needs a reference voice, and no design provider (ElevenLabs, MiniMax, fal.ai or Fish Audio) has a key`), { permanent: true });
     const d = await designVoice(refProvider, args);

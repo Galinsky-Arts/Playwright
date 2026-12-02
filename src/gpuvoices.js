@@ -163,9 +163,12 @@ export function referenceProvider(available) {
 // A Chatterbox or Dia voice from a recording already saved (a library voice's sample, say).
 export const specFromSample = (samplePath, text) => makeSpec({ ref: samplePath, ...(text ? { text } : {}) });
 
-// Orpheus: a built-in voice of the right sex, the least used in this production first.
-export function orpheusVoice(gender, taken = new Set()) {
-  const want = /female|woman|girl|lady/i.test(String(gender || '')) ? 'female' : /male|man|boy/i.test(String(gender || '')) ? 'male' : '';
-  const pool = ORPHEUS_VOICES.filter(([, g]) => !want || g === want);
-  return (pool.find(([n]) => !taken.has(n)) || pool[Math.floor(Math.random() * pool.length)])[0];
+// Orpheus: a built-in voice of the right sex (read from the voice description), the least used
+// in this production first (`used`: the names already given, repeats included).
+export function orpheusVoice(description, used = []) {
+  const d = String(description || '');
+  const want = /\b(female|woman|girl|lady|she)\b/i.test(d) ? 'female' : /\b(male|man|boy|he|gentleman)\b/i.test(d) ? 'male' : '';
+  const pool = ORPHEUS_VOICES.filter(([, g]) => !want || g === want).map(([n]) => n);
+  const count = (n) => used.filter((u) => u === n).length;
+  return pool.reduce((best, n) => (count(n) < count(best) ? n : best), pool[0]);
 }
