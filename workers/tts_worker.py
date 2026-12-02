@@ -151,17 +151,32 @@ def speak_chatterbox(voice, line):
     return wav.squeeze().cpu().numpy(), m.sr
 
 
+def dia_prompt(m, ref):
+    """The reference, encoded once for Dia. Loaded here (44.1 kHz mono through ffmpeg and
+    soundfile) rather than by Dia's torchaudio.load, which fails on some images (Kaggle's)."""
+    if "dia_codes" not in ref:
+        wav44 = ref["path"] + ".44k.wav"
+        os.system(f"ffmpeg -v error -y -i '{ref['path']}' -ac 1 -ar 44100 '{wav44}'")
+        audio, sr = sf.read(wav44, dtype="float32")
+        t = torch.from_numpy(np.asarray(audio, dtype=np.float32).reshape(1, -1)).to(DEVICE)
+        with torch.no_grad():
+            ref["dia_codes"] = m._encode(t)
+        ref["seconds"] = len(audio) / sr
+    return ref["dia_codes"]
+
+
 def speak_dia(voice, line):
     m = dia()
     ref = reference(voice)
     if not ref["text"]:
         ref["text"] = transcribe(ref["path"])
+    codes = dia_prompt(m, ref)
     text = f"[S1] {sound_tag(line.get('nonverbal'), 1)}{line['text']}"
     # About 86 audio tokens a second. Dia's limit counts the reference recording too, so its
     # length is added to generous room for the new line (a slow delivery included).
     words = len(line["text"].split())
-    ref_tokens = int(sf.info(ref["path"]).duration * 86) + 20
-    out = m.generate(f"[S1] {ref['text']} " + text, audio_prompt=ref["path"], use_torch_compile=False, cfg_scale=3.0, temperature=1.2, top_p=0.95,
+    ref_tokens = int(ref["seconds"] * 86) + 20
+    out = m.generate(f"[S1] {ref['text']} " + text, audio_prompt=codes, use_torch_compile=False, cfg_scale=3.0, temperature=1.2, top_p=0.95,
                      cfg_filter_top_k=45, max_tokens=ref_tokens + min(3072, int(words * 0.55 * 86) + 250))
     return np.asarray(out, dtype=np.float32), 44100
 
@@ -223,6 +238,43 @@ def speak_line(engine, voice, line):
     return np.concatenate([x for p in parts for x in (p, gap)][:-1]), sr
 
 
+# ------------------------------------------------------------------ checking what was said
+# Open models sometimes mumble, skip words or add sounds (Dia most often). Each line is heard
+# back with Whisper and compared word for word with the script; a take that misses too much is
+# made again (CHECK_TRIES, default 3), and the best take is kept. CHECK=0 turns this off.
+import difflib, re
+
+CHECK = os.environ.get("CHECK", "1") != "0"
+CHECK_TRIES = int(os.environ.get("CHECK_TRIES", "3"))
+CHECK_MIN = float(os.environ.get("CHECK_MIN", "0.67"))
+
+
+def words(t):
+    return re.sub(r"[^a-z0-9' ]+", " ", t.lower().replace("’", "'")).split()
+
+
+def heard_score(audio, sr, text):
+    path = os.path.join(TMP, "check.wav")
+    sf.write(path, audio, sr)
+    heard = transcribe(path)
+    return difflib.SequenceMatcher(None, words(text), words(heard)).ratio(), heard
+
+
+def speak_checked(engine, voice, line):
+    best = None
+    for attempt in range(1, (CHECK_TRIES if CHECK else 1) + 1):
+        audio, sr = speak_line(engine, voice, line)
+        if not CHECK:
+            return audio, sr, None
+        score, heard = heard_score(audio, sr, line["text"])
+        if best is None or score > best[2]:
+            best = (audio, sr, score, heard)
+        if score >= CHECK_MIN:
+            break
+        say(f"take {attempt} matched {score:.0%} of the words (heard: {heard[:80]!r}); trying again")
+    return best[0], best[1], best[2]
+
+
 # ------------------------------------------------------------------ the loop
 def post(path, **kw):
     """The app is briefly down while it deploys (a service with a disk cannot swap instances
@@ -254,7 +306,8 @@ def main():
     while True:
         if MAX_JOBS and done >= MAX_JOBS or MAX_MINUTES and time.time() - started > MAX_MINUTES * 60:
             say(f"stopping after {done} lines"); return
-        r = post("/worker/claim", json={"engines": ENGINES, "worker": NAME})
+        # Ask for lines for the model already loaded first (switching models takes a minute).
+        r = post("/worker/claim", json={"engines": ENGINES, "worker": NAME, "prefer": next(iter(models), ""), "protocol": 2})
         if r.status_code == 401:
             sys.exit(f"The app refused the token: {r.json().get('error')}")
         job = r.json().get("job")
@@ -264,19 +317,19 @@ def main():
         line = job["line"]
         t = time.time()
         try:
-            audio, sr = speak_line(job["engine"], job["voice"], line)
+            audio, sr, score = speak_checked(job["engine"], job["voice"], line)
             buf = io.BytesIO(); sf.write(buf, audio, sr, format="WAV"); buf.seek(0)
             res = post(f"/worker/jobs/{job['id']}/result", files={"audio": ("line.wav", buf, "audio/wav")})
             if res.status_code >= 400:
                 say("the app did not take the audio:", res.text[:300])
             done += 1
-            say(f"#{job['id']} {job['engine']} {len(audio) / sr:.1f}s in {time.time() - t:.0f}s: {line['text'][:60]}")
+            say(f"#{job['id']} {job['engine']} {len(audio) / sr:.1f}s in {time.time() - t:.0f}s{f', {score:.0%} of words heard' if score is not None else ''}: {line['text'][:60]}")
         except Exception as e:
             out_of_memory = "out of memory" in str(e).lower()
             say(f"#{job['id']} failed: {e}"); traceback.print_exc()
             if out_of_memory:
                 models.clear(); gc.collect(); torch.cuda.empty_cache() if DEVICE == "cuda" else None
-            post(f"/worker/jobs/{job['id']}/fail", json={"error": str(e)[:900], "retry": out_of_memory or "timed out" in str(e).lower()})
+            post(f"/worker/jobs/{job['id']}/fail", json={"error": str(e)[:900], "retry": True})
             done += 1  # MAX_JOBS counts every line taken, spoken or not
 
 
