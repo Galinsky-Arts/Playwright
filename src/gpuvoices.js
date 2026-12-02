@@ -31,8 +31,9 @@ const token = () => process.env.TTS_WORKER_TOKEN || '';
 export const workerEnabled = () => token().length >= 24;
 const CLAIM_MINUTES = Number(process.env.TTS_CLAIM_MINUTES || 15);
 // Workers older than this get no work (they would fail on what newer ones handle): 2 = loads
-// Dia's reference itself, checks each take by ear, prefers its loaded engine.
-const MIN_PROTOCOL = 2;
+// Dia's reference itself, checks each take by ear, prefers its loaded engine; 3 = gives Whisper
+// decoded audio (its file reader fails on Kaggle's PyAV).
+const MIN_PROTOCOL = 3;
 
 // A voice's provider_voice_id holds what the worker needs, as JSON:
 // { ref: <blob key of the reference recording>, text: <its words, if known> } or { name: <stock voice> }.

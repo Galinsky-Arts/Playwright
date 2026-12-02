@@ -102,7 +102,13 @@ def transcribe(path):
     if whisper_model is None:
         from faster_whisper import WhisperModel
         whisper_model = WhisperModel("base.en", device=DEVICE, compute_type="float16" if DEVICE == "cuda" else "int8")
-    segs, _ = whisper_model.transcribe(path)
+    # Whisper gets the audio already decoded (16 kHz mono through ffmpeg): its own file reader
+    # uses PyAV and fails on newer PyAV releases (Kaggle's) with "unexpected keyword argument
+    # 'metadata_errors'".
+    wav16 = path + ".16k.wav"
+    os.system(f"ffmpeg -v error -y -i '{path}' -ac 1 -ar 16000 '{wav16}'")
+    audio, _ = sf.read(wav16, dtype="float32")
+    segs, _ = whisper_model.transcribe(np.asarray(audio, dtype=np.float32).reshape(-1))
     return " ".join(s.text.strip() for s in segs)
 
 
@@ -307,7 +313,7 @@ def main():
         if MAX_JOBS and done >= MAX_JOBS or MAX_MINUTES and time.time() - started > MAX_MINUTES * 60:
             say(f"stopping after {done} lines"); return
         # Ask for lines for the model already loaded first (switching models takes a minute).
-        r = post("/worker/claim", json={"engines": ENGINES, "worker": NAME, "prefer": next(iter(models), ""), "protocol": 2})
+        r = post("/worker/claim", json={"engines": ENGINES, "worker": NAME, "prefer": next(iter(models), ""), "protocol": 3})
         if r.status_code == 401:
             sys.exit(f"The app refused the token: {r.json().get('error')}")
         job = r.json().get("job")
