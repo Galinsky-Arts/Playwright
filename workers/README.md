@@ -46,7 +46,8 @@ Colab: open `kaggle_worker.ipynb`, set Runtime → GPU, and replace the secrets 
     PLAYWRIGHT_URL=https://... TTS_WORKER_TOKEN=... python workers/tts_worker.py
 
 The order matters: Dia's audio codec pulls in an old protobuf that Chatterbox cannot use, so
-protobuf is upgraded last; Dia is installed without its own version pins (it runs with
+protobuf is upgraded last. If torchvision is installed for a different PyTorch (Kaggle's image has
+one), remove it (`pip uninstall torchvision`): Chatterbox pins PyTorch 2.6 and nothing here needs it. Dia is installed without its own version pins (it runs with
 Chatterbox's numpy and transformers).
 
 ## Settings
