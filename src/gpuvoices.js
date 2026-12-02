@@ -96,7 +96,9 @@ gpuWorker.post('/worker/claim', authed, wrap(async (req, res) => {
   const engines = [].concat(req.body?.engines || Object.keys(GPU_ENGINES)).filter(isGpu);
   const worker = String(req.body?.worker || 'worker').slice(0, 60);
   lastSeen = new Date(); lastWorker = worker;
-  if (!(Number(req.body?.protocol) >= MIN_PROTOCOL)) return res.json({ job: null, upgrade: 'This worker is out of date: restart it so it fetches the latest workers/tts_worker.py.' });
+  // An out-of-date worker is refused outright: every version exits on a 401, which ends its
+  // notebook run and frees the GPU (Kaggle allows two GPU sessions and counts their hours).
+  if (!(Number(req.body?.protocol) >= MIN_PROTOCOL)) return res.status(401).json({ error: 'This worker is out of date and has stopped: restart it so it fetches the latest workers/tts_worker.py.' });
   await q(`UPDATE tts_jobs SET status='queued', worker=NULL, updated_at=now() WHERE status='claimed' AND claimed_at < now() - ($1 || ' minutes')::interval AND attempts < 3`, [String(CLAIM_MINUTES)]);
   const stale = await many(`UPDATE tts_jobs SET status='failed', error='The worker stopped three times on this line', updated_at=now() WHERE status='claimed' AND claimed_at < now() - ($1 || ' minutes')::interval RETURNING id`, [String(CLAIM_MINUTES)]);
   for (const s of stale) await failed(s.id, 'The worker stopped three times on this line');
