@@ -35,6 +35,8 @@ export const PRICES = {
   minimax: { ttsPer1kChars: num(env.PRICE_MINIMAX_TTS_PER_1K, 0.1), musicPerRequest: num(env.PRICE_MINIMAX_MUSIC, 0.15), voiceDesign: 0.05 },
   // Stable Audio 2.5: 20 Stability credits ($0.20) per generation (estimate).
   mureka: { perInstrumental: num(env.PRICE_MUREKA_INSTRUMENTAL, 0.1) }, // estimate
+  // Mozart AI: 25 credits per call (two songs; we use one). About $0.07 a song is reported; estimate.
+  mozart: { perCall: num(env.PRICE_MOZART_CALL, 0.14) },
   stability: { perGeneration: num(env.PRICE_STABLE_AUDIO, 0.2) },
   // Lyria 3 through the Gemini API; reported at about $0.04 a clip and $0.08 a full piece (check Google's pricing page).
   google: { lyriaPerGeneration: num(env.PRICE_GOOGLE_LYRIA, 0.08) },

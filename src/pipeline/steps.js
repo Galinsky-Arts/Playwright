@@ -45,7 +45,8 @@ export function defaultSettings(kind) {
     voiceProvider,
     // Music and effects come from the public-domain library by default (no cost). The
     // generators stay available on the production form, and as the fallback below.
-    musicProvider: process.env.DEFAULT_MUSIC_PROVIDER || 'commons',
+    // Mozart AI once its key is set; otherwise the public-domain library.
+    musicProvider: process.env.DEFAULT_MUSIC_PROVIDER || (process.env.MOZART_API_KEY ? 'mozart_music' : 'commons'),
     sfxProvider: process.env.DEFAULT_SFX_PROVIDER || 'commons',
     // When the library has nothing that fits a cue: '' leaves the cue silent (free);
     // a generator's key makes that cue with the generator instead (paid).
