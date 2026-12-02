@@ -113,7 +113,7 @@ export async function listTasks(limit = 20) {
 // Several ChatGPT accounts (workers) can share the queue:
 //  - a worker claims one task at a time; the claim lasts CLAIM_MINUTES, and only that worker
 //    can answer it meanwhile, so no work is done twice. An abandoned claim simply expires.
-//  - the next task comes from the production that has waited longest since ChatGPT last
+//  - production tasks come before the Method Archive's; the next task comes from the production that has waited longest since ChatGPT last
 //    did something for it (the Method Archive counts as one production), so many productions
 //    are served in turn and every worker gets work while there is any.
 //  - MCP_WORKER_HOURLY_LIMIT (optional) caps how many tasks one worker finishes in an hour.
@@ -134,7 +134,8 @@ export async function claimTask(worker) {
     WHERE id = (
       SELECT t.id FROM llm_tasks t
       WHERE t.status='waiting' AND (t.claimed_until IS NULL OR t.claimed_until < now())
-      ORDER BY (SELECT max(d.updated_at) FROM llm_tasks d WHERE d.status='done' AND d.project_id IS NOT DISTINCT FROM t.project_id) ASC NULLS FIRST, t.id
+      ORDER BY (t.project_id IS NULL), -- productions first; the Method Archive's background work after them
+               (SELECT max(d.updated_at) FROM llm_tasks d WHERE d.status='done' AND d.project_id IS NOT DISTINCT FROM t.project_id) ASC NULLS FIRST, t.id
       LIMIT 1 FOR UPDATE SKIP LOCKED)
     RETURNING id`, [worker, String(CLAIM_MINUTES)]);
   return t ? { task: await getTask(t.id), note: `Claimed for ${CLAIM_MINUTES} minutes. Read every part, do the work, then submit_task_result with your worker name.` } : { task: null };
