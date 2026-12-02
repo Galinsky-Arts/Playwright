@@ -113,7 +113,7 @@ export async function listTasks(limit = 20) {
 // Several ChatGPT accounts (workers) can share the queue:
 //  - a worker claims one task at a time; the claim lasts CLAIM_MINUTES, and only that worker
 //    can answer it meanwhile, so no work is done twice. An abandoned claim simply expires.
-//  - the next task comes from the production that has waited longest since ChatGPT last
+//  - production tasks come before the Method Archive's; the next task comes from the production that has waited longest since ChatGPT last
 //    did something for it (the Method Archive counts as one production), so many productions
 //    are served in turn and every worker gets work while there is any.
 //  - MCP_WORKER_HOURLY_LIMIT (optional) caps how many tasks one worker finishes in an hour.
@@ -130,11 +130,12 @@ export async function claimTask(worker) {
     if (d.n >= cap) return { task: null, note: `You have finished ${d.n} tasks this hour, the most one worker may; leave the rest to the other workers and stop for now.` };
   }
   const t = await one(`
-    UPDATE llm_tasks SET claimed_by=$1, claimed_until=now() + ($2 || ' minutes')::interval, updated_at=now()
+    UPDATE llm_tasks SET claimed_by=$1, claimed_until=now() + ($2 || ' minutes')::interval, claimed_at=now(), updated_at=now()
     WHERE id = (
       SELECT t.id FROM llm_tasks t
       WHERE t.status='waiting' AND (t.claimed_until IS NULL OR t.claimed_until < now())
-      ORDER BY (SELECT max(d.updated_at) FROM llm_tasks d WHERE d.status='done' AND d.project_id IS NOT DISTINCT FROM t.project_id) ASC NULLS FIRST, t.id
+      ORDER BY (t.project_id IS NULL), -- productions first; the Method Archive's background work after them
+               (SELECT max(d.updated_at) FROM llm_tasks d WHERE d.status='done' AND d.project_id IS NOT DISTINCT FROM t.project_id) ASC NULLS FIRST, t.id
       LIMIT 1 FOR UPDATE SKIP LOCKED)
     RETURNING id`, [worker, String(CLAIM_MINUTES)]);
   return t ? { task: await getTask(t.id), note: `Claimed for ${CLAIM_MINUTES} minutes. Read every part, do the work, then submit_task_result with your worker name.` } : { task: null };
@@ -193,11 +194,11 @@ export async function submitTask(id, { result, result_json_part, final = true, w
   if (t.kind === 'research' && typeof value === 'string') value = { text: value, sources: [] };
   const { value: clean, errors } = conform(t.kind === 'research' ? RESEARCH_SCHEMA : t.schema, value);
   if (errors.length) {
-    await q(`UPDATE llm_tasks SET draft='', updated_at=now() WHERE id=$1`, [id]);
+    await q(`UPDATE llm_tasks SET draft='', rejections=rejections+1, updated_at=now() WHERE id=$1`, [id]);
     return { ok: false, errors: errors.slice(0, 30), fix: 'Correct these and submit the whole answer again.' };
   }
   if (t.kind === 'research') clean.sources = (clean.sources || []).filter((s) => s.url);
-  const won = await one(`UPDATE llm_tasks SET status='done', result=$2, draft='', done_by=$3, claimed_until=NULL, updated_at=now() WHERE id=$1 AND status='waiting' RETURNING id`, [id, JSON.stringify(clean), worker]);
+  const won = await one(`UPDATE llm_tasks SET status='done', result=$2, draft='', done_by=$3, claimed_until=NULL, done_at=now(), result_chars=$4, claimed_at=COALESCE(claimed_at, now()), updated_at=now() WHERE id=$1 AND status='waiting' RETURNING id`, [id, JSON.stringify(clean), worker, JSON.stringify(clean).length]);
   if (!won) throw new Error(`Task #${id} was finished by someone else a moment ago; nothing to do.`);
   // Kept in the cost ledger at $0, so the production's costs page shows ChatGPT's work too.
   await q(`INSERT INTO costs (project_id, step, provider, operation, units, unit, usd, estimated, detail) VALUES ($1,$2,'chatgpt',$3,$4,'characters',0,false,$5)`,
@@ -211,7 +212,7 @@ export async function releaseTask(id, reason = '', worker) {
   const cur = await one('SELECT * FROM llm_tasks WHERE id=$1', [id]);
   if (!cur || cur.status !== 'waiting') throw new Error(`Task #${id} is not waiting.`);
   worker = await claimCheck(cur, worker);
-  const t = await one(`UPDATE llm_tasks SET status='released', note=$2, done_by=$3, claimed_until=NULL, updated_at=now() WHERE id=$1 AND status='waiting' RETURNING *`, [id, String(reason).slice(0, 1000), worker]);
+  const t = await one(`UPDATE llm_tasks SET status='released', note=$2, done_by=$3, claimed_until=NULL, done_at=now(), updated_at=now() WHERE id=$1 AND status='waiting' RETURNING *`, [id, String(reason).slice(0, 1000), worker]);
   if (!t) throw new Error(`Task #${id} is not waiting.`);
   if (t.project_id) await log(t.project_id, `ChatGPT handed task #${id} back to Anthropic${reason ? `: ${reason}` : ''}.`, 'warn');
   await resume(t);
