@@ -165,8 +165,20 @@ export async function gather(kind, queries, { want = 24, perSource = 12 } = {}) 
   return { candidates: [...found.values()], errors };
 }
 
+// Writing search queries and choosing among candidates are small jobs, so they run on a
+// small model (LIBRARY_MODEL, default Claude Haiku 5.5: a few cents per production instead
+// of about a dollar). If that model fails, the call is repeated on the main model.
+async function structured(opts) {
+  const gen = await import('./gen.js');
+  const model = process.env.LIBRARY_MODEL || 'claude-haiku-5-5';
+  try { return await gen.structured({ ...opts, model, effort: 'low' }); } catch (e) {
+    if (e.waitingLlm) throw e;
+    console.log(`library: ${model} failed (${e.message.slice(0, 160)}); using the main model for this cue`);
+    return gen.structured(opts);
+  }
+}
+
 async function pick(kind, prompt, seconds) {
-  const { structured } = await import('./gen.js');
   const { queries } = await structured({
     system: 'You find recordings in public-domain audio archives for a radio drama: Freesound and Wikimedia Commons (sound effects, field recordings, modern public-domain music) and the Internet Archive\'s early records (78rpm discs from the 1890s to the 1920s: marches, waltzes, opera, hymns, popular songs, dance bands, classical works).',
     prompt: kind === 'music'
