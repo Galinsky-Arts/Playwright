@@ -85,11 +85,12 @@ export async function settleFanout(projectId, key) {
   const def = STEP_DEFS[key];
   const s = await one('SELECT status FROM steps WHERE project_id=$1 AND key=$2', [projectId, key]);
   if (!s || s.status !== 'running') return;
-  const c = await one(`SELECT count(*) FILTER (WHERE status IN ('pending','generating'))::int AS open,
+  const c = await one(`SELECT count(*) FILTER (WHERE status IN ('pending','generating','waiting_worker'))::int AS open,
+                              count(*) FILTER (WHERE status='waiting_worker')::int AS worker,
                               count(*) FILTER (WHERE status='awaiting_upload')::int AS awaiting,
                               count(*) FILTER (WHERE status='failed')::int AS failed, count(*)::int AS total
                        FROM clips WHERE project_id=$1 AND track = ANY($2)`, [projectId, def.tracks]);
-  await setStep(projectId, key, { progress: c.total ? (c.total - c.open) / c.total : 1, message: `${c.total - c.open} of ${c.total} generated${c.failed ? `, ${c.failed} failed` : ''}` });
+  await setStep(projectId, key, { progress: c.total ? (c.total - c.open) / c.total : 1, message: `${c.total - c.open} of ${c.total} generated${c.failed ? `, ${c.failed} failed` : ''}${c.worker ? `; ${c.worker} waiting for your GPU voice worker (start it in Kaggle or Colab: see workers/README.md)` : ''}` });
   if (c.open > 0) return;
   if (c.awaiting > 0) {
     // Everything we can generate is done; the rest comes from the Fish Audio app.

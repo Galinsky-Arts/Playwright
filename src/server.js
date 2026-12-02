@@ -10,6 +10,7 @@ import { loginHandler, requireAuth, isAuthed, checkSigned } from './auth.js';
 import { ensureLocal, mimeOf } from './storage.js';
 import { api } from './routes/api.js';
 import { mcp } from './mcp.js';
+import { gpuWorker } from './gpuvoices.js';
 import { oauth } from './oauth.js';
 import './pipeline/runner.js';
 import './pipeline/clips.js';
@@ -41,6 +42,8 @@ app.get('/dl/render/:id', async (req, res) => {
 // src/mcp.js and src/oauth.js.
 app.use(oauth);
 app.use(mcp);
+// Your GPU voice worker (Chatterbox, Dia, Orpheus) signs in with TTS_WORKER_TOKEN: see src/gpuvoices.js.
+app.use(gpuWorker);
 
 app.use(requireAuth);
 app.use('/api', api);

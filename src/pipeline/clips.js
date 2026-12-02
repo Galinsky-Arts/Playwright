@@ -111,7 +111,15 @@ register('clip', async ({ clipId, stepKey, relayout }) => {
   // A step's fan-out never replaces audio a clip already has (only Re-record in the studio does).
   if (stepKey && !relayout && clip.status === 'ready' && clip.audio_path) return settleFanout(clip.project_id, stepKey);
   await q(`UPDATE clips SET status='generating' WHERE id=$1`, [clipId]);
-  const res = await produce(clip, project);
+  let res;
+  try { res = await produce(clip, project); } catch (e) {
+    if (!e.waitingWorker) throw e;
+    // A GPU voice: the line waits for your worker, which finishes the clip (src/gpuvoices.js).
+    const { queueClip } = await import('../gpuvoices.js');
+    await queueClip({ clip, voice: e.voice, line: e.line, stepKey, relayout });
+    if (stepKey) await settleFanout(clip.project_id, stepKey);
+    return;
+  }
   const takes = clip.audio_path ? [...(clip.takes || []), { audio_path: clip.audio_path, duration_ms: clip.duration_ms, at: new Date() }].slice(-5) : clip.takes;
   await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now(),
              params = CASE WHEN $5::jsonb IS NULL THEN params - 'credit' ELSE params || jsonb_build_object('credit', $5::jsonb) END WHERE id=$1`,

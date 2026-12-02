@@ -94,6 +94,10 @@ function voiceMenu(el, d, { projectId, done }) {
       <button class="primary" id="cm_design" style="margin-top:8px">Design voices to choose from</button>
       <div id="cm_cands"></div>
     </details>
+    ${d.voice?.sample_path && d.gpuEngines?.length ? `<details><summary>Perform ${esc(name)}'s voice on your GPU worker (free)</summary>
+      <p class="tiny muted">The current voice's sample becomes the reference: Chatterbox or Dia speaks every line in that voice, free and unlimited, once your worker runs (Kaggle, Colab or your own GPU). ${d.gpu?.enabled ? `Worker: ${d.gpu.lastSeen ? `last seen ${new Date(d.gpu.lastSeen).toLocaleTimeString()}` : 'not seen since the server started'}; ${d.gpu.queued} lines queued.` : 'The worker is not enabled yet (TTS_WORKER_TOKEN).'}</p>
+      <div class="row">${d.gpuEngines.map((g) => `<button class="sm" data-gpu="${g.key}" ${g.available ? '' : 'disabled'}>Make a ${esc(g.key === 'dia' ? 'Dia' : 'Chatterbox')} version</button>`).join('')}</div>
+      <div id="cm_gpu"></div></details>` : ''}
     <details><summary>Choose a voice from the library or character bank</summary>
       <input id="cm_vf" placeholder="Filter by name, provider or character" style="margin:6px 0">
       <div id="cm_vlist"></div>
@@ -131,7 +135,24 @@ function voiceMenu(el, d, { projectId, done }) {
   el.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.play !== undefined && b.dataset.play) return play(media(b.dataset.play));
-    if (b.dataset.aud) return act(b, async () => { const r = await api(`/voices/${b.dataset.aud}/audition`, { body: { text: c.text, direction: c.direction, emotion: c.emotion } }); play(media(r.sample_path)); });
+    if (b.dataset.aud) return act(b, async () => {
+      const r = await api(`/voices/${b.dataset.aud}/audition`, { body: { text: c.text, direction: c.direction, emotion: c.emotion } });
+      if (r.sample_path) return play(media(r.sample_path));
+      // A GPU voice: wait for the worker (up to five minutes).
+      toast('Queued for your GPU worker; it plays as soon as it is spoken');
+      for (let i = 0; i < 100; i++) {
+        await new Promise((ok) => setTimeout(ok, 3000));
+        const j = await api(`/tts-jobs/${r.job}`);
+        if (j.status === 'done') return play(media(j.result_path));
+        if (j.status === 'failed') throw new Error(j.error || 'the worker could not speak it');
+      }
+      throw new Error('The GPU worker has not answered: is it running?');
+    });
+    if (b.dataset.gpu) return act(b, async () => {
+      const v = await api(`/characters/${ch.id}/gpu-voice`, { body: { engine: b.dataset.gpu } });
+      d.voices.unshift(v);
+      $('#cm_gpu').innerHTML = `<p class="small" style="margin:8px 0 0">Made. Hear it say this line, then choose:</p>${voiceRow(v)}`;
+    });
     if (b.dataset.useall) {
       if (!confirm(`Use this voice for ${name}? All ${d.lines} of ${name}'s lines in this production will be recorded again.`)) return;
       return act(b, async () => { const r = await api(`/characters/${ch.id}/use-voice`, { body: { voice_id: Number(b.dataset.useall), project_id: projectId } }); await done(`New voice for ${name}; re-recording ${r.rerecording} lines`); });

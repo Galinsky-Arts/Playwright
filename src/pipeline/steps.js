@@ -39,7 +39,8 @@ export const stepsFor = (kind, mode = 'adapt') => {
 };
 
 export function defaultSettings(kind) {
-  const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
+  // Chatterbox on your GPU worker is the default once the worker is enabled (TTS_WORKER_TOKEN).
+  const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'chatterbox', 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
   return {
     voiceProvider,
     // Music and effects come from the public-domain library by default (no cost). The

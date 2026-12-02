@@ -17,6 +17,7 @@ import * as library from './providers/library.js';
 import { VOICE_PROVIDERS, available as voiceAvailable } from './providers/voices.js';
 import { MUSIC_PROVIDERS, SFX_PROVIDERS, musicAvailable } from './providers/soundscape.js';
 import { save as saveBlob } from './storage.js';
+import { isGpu, queueAudition, specFromSample, GPU_ENGINES, status as gpuStatus } from './gpuvoices.js';
 
 export const clipMenu = express.Router();
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
@@ -65,6 +66,8 @@ clipMenu.get('/clips/:id/menu', wrap(async (req, res) => {
       FROM voices v ORDER BY in_cast DESC, v.updated_at DESC`, [clip.project_id]);
     out.designProviders = Object.entries(VOICE_PROVIDERS).filter(([, v]) => v.design && !v.manual).map(([k, v]) => ({ key: k, label: v.label, available: voiceAvailable(k), needs: v.needs }));
     out.defaultDesign = project.settings?.voiceProvider;
+    out.gpu = await gpuStatus();
+    out.gpuEngines = Object.entries(GPU_ENGINES).filter(([k, v]) => v.reference).map(([k, v]) => ({ key: k, label: v.label, available: voiceAvailable(k) }));
   } else {
     const table = clip.track === 'music' ? MUSIC_PROVIDERS : SFX_PROVIDERS;
     out.generators = Object.entries(table).filter(([k, v]) => k !== 'commons' && !v.awaiting).map(([k, v]) => ({ key: k, label: v.label, available: musicAvailable(k), needs: v.needs, maxSec: v.maxSec }));
@@ -203,7 +206,27 @@ clipMenu.post('/voices/:id/audition', wrap(async (req, res) => {
   const v = await one('SELECT * FROM voices WHERE id=$1', [num(req.params.id)]);
   if (!v) throw bad('no such voice');
   const text = String(req.body?.text || '').slice(0, 400) || 'Good evening.';
+  // A GPU voice is spoken by your worker: the audition is queued and the menu waits for it.
+  if (isGpu(v.provider)) return res.json({ job: await queueAudition(v, { text, direction: req.body?.direction || '', emotion: req.body?.emotion || null, params: {} }) });
   const out = await gen.speak(v, { text, direction: req.body?.direction || '', emotion: req.body?.emotion || null, params: {} });
   const path = await saveBlob('auditions', out.ext, out.buffer);
   res.json({ sample_path: path });
+}));
+
+clipMenu.get('/tts-jobs/:id', wrap(async (req, res) => {
+  const j = await one('SELECT id, status, result_path, error FROM tts_jobs WHERE id=$1', [num(req.params.id)]);
+  if (!j) throw bad('no such job');
+  res.json(j);
+}));
+
+// Perform a character's current voice with Chatterbox or Dia on your GPU worker: its sample
+// becomes the reference recording (no new design, so no cost). Returns the new voice.
+clipMenu.post('/characters/:id/gpu-voice', wrap(async (req, res) => {
+  const engine = String(req.body?.engine || 'chatterbox');
+  if (!GPU_ENGINES[engine]?.reference) throw bad('engine must be chatterbox or dia');
+  const ch = await one('SELECT c.*, v.sample_path, v.name AS vname, v.description AS vdesc FROM characters c LEFT JOIN voices v ON v.id=c.voice_id WHERE c.id=$1', [num(req.params.id)]);
+  if (!ch?.sample_path) throw bad(`${ch?.name || 'This character'}'s voice has no sample to use as the reference; design or choose a voice with a sample first`);
+  const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, sample_path, origin, tags) VALUES ($1,$2,$3,$4,$5,'designed',$6) RETURNING id, name, provider, sample_path`,
+    [`${ch.vname || ch.name} (${engine})`.slice(0, 120), engine, specFromSample(ch.sample_path), ch.vdesc || ch.voice_brief || '', ch.sample_path, [engine, ch.work].filter(Boolean)]);
+  res.json(v);
 }));

@@ -21,6 +21,7 @@ The **studio** is a multitrack timeline. Click any clip to change its words or d
 |---|---|---|
 | Language model + research | Anthropic | `ANTHROPIC_API_KEY` (`LLM_MODEL`, `RESEARCH_MODEL`) |
 | Voices (design, clone, speak) | MiniMax, Fish Audio, ElevenLabs, ElevenLabs via fal.ai | `MINIMAX_API_KEY`, `FISH_AUDIO_API_KEY`, `ELEVENLABS_API_KEY`, `FAL_KEY` |
+| Voices on your own GPU (the default once enabled): Chatterbox, Dia, Orpheus | A worker you run in Kaggle, Colab or on your machine; free and unlimited (see `workers/README.md`) | `TTS_WORKER_TOKEN`; optional `GPU_REFERENCE_PROVIDER` |
 | Music (default) | Public-domain library: Freesound and Wikimedia Commons through Openverse, Wikimedia Commons directly, Internet Archive (public-domain and CC0 items, and 78rpm records published before the US cutoff) | none (optional `OPENVERSE_CLIENT_ID` + `OPENVERSE_CLIENT_SECRET` for higher search limits) |
 | Music (generated) | Stable Audio, Google Lyria, Mureka, ElevenLabs Music / Stable Audio via fal.ai, MiniMax Music; Mozart AI once its early-access API is granted (apply at mozartai.com/api) | `STABILITY_API_KEY`, `GEMINI_API_KEY`, `MUREKA_API_KEY`, `FAL_KEY`, `MINIMAX_API_KEY`, `MOZART_API_KEY` |
 | Sound effects (default) | The same public-domain library (Freesound, Wikimedia Commons) | none |
