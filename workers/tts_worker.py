@@ -52,6 +52,13 @@ def unload_others(keep):
     gc.collect()
     if DEVICE == "cuda":
         torch.cuda.empty_cache()
+    else:
+        # On a CPU, freed model memory stays with the process unless it is handed back.
+        try:
+            import ctypes
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 
 def chatterbox():
@@ -150,10 +157,12 @@ def speak_dia(voice, line):
     if not ref["text"]:
         ref["text"] = transcribe(ref["path"])
     text = f"[S1] {sound_tag(line.get('nonverbal'), 1)}{line['text']}"
-    # About 86 audio tokens a second; allow generous room for a slow delivery.
+    # About 86 audio tokens a second. Dia's limit counts the reference recording too, so its
+    # length is added to generous room for the new line (a slow delivery included).
     words = len(line["text"].split())
+    ref_tokens = int(sf.info(ref["path"]).duration * 86) + 20
     out = m.generate(f"[S1] {ref['text']} " + text, audio_prompt=ref["path"], use_torch_compile=False, cfg_scale=3.0, temperature=1.2, top_p=0.95,
-                     cfg_filter_top_k=45, max_tokens=min(3072, int(words * 0.55 * 86) + 250))
+                     cfg_filter_top_k=45, max_tokens=ref_tokens + min(3072, int(words * 0.55 * 86) + 250))
     return np.asarray(out, dtype=np.float32), 44100
 
 
@@ -258,6 +267,7 @@ def main():
             if out_of_memory:
                 models.clear(); gc.collect(); torch.cuda.empty_cache() if DEVICE == "cuda" else None
             post(f"/worker/jobs/{job['id']}/fail", json={"error": str(e)[:900], "retry": out_of_memory or "timed out" in str(e).lower()})
+            done += 1  # MAX_JOBS counts every line taken, spoken or not
 
 
 if __name__ == "__main__":
