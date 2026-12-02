@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { many } from './db.js';
 import { listTasks, getTask, submitTask, releaseTask, workPending, claimTask } from './providers/chatgpt.js';
+import { accessTokenOk, baseUrl } from './oauth.js';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -163,9 +164,19 @@ const secretOk = (got) => {
 };
 
 export const mcp = express.Router();
+// Access: the secret address, or a bearer token that is either MCP_SECRET or an OAuth access
+// token (src/oauth.js). Without one, the answer points the client to the OAuth sign-in.
 async function endpoint(req, res) {
-  const token = req.params.secret ?? String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  if (!secretOk(token)) return res.status(process.env.MCP_SECRET ? 401 : 404).json({ error: 'not found' });
+  let ok;
+  if (req.params.secret !== undefined) ok = secretOk(req.params.secret);
+  else {
+    const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    ok = secretOk(bearer) || await accessTokenOk(bearer);
+  }
+  if (!ok) {
+    res.set('WWW-Authenticate', `Bearer resource_metadata="${baseUrl(req)}/.well-known/oauth-protected-resource", scope="playwright"`);
+    return res.status(401).json({ error: 'unauthorized', error_description: 'Sign in with OAuth (see the WWW-Authenticate header).' });
+  }
   if (req.method !== 'POST') return res.status(405).set('Allow', 'POST').json({ error: 'Use POST' });
   const body = req.body;
   const batch = Array.isArray(body);
@@ -173,5 +184,6 @@ async function endpoint(req, res) {
   if (!replies.length) return res.status(202).end();
   res.json(batch ? replies : replies[0]);
 }
-mcp.all('/mcp', endpoint);
-mcp.all('/mcp/:secret', endpoint);
+const safe = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => { console.error('mcp', e); if (!res.headersSent) res.status(500).json({ error: 'server_error' }); });
+mcp.all('/mcp', safe(endpoint));
+mcp.all('/mcp/:secret', safe(endpoint));
