@@ -54,6 +54,7 @@ async function route() {
     if (page === 'morals') return await renderMorals();
     if (page === 'licences') return await renderLicences();
     if (page === 'costs') return await renderCosts();
+    if (page === 'chatgpt') return await renderChatGPT();
     if (page === 'logins') return await renderLogins();
     return await renderHome();
   } catch (e) { app.innerHTML = `<div class="card error">${esc(e.message)}</div>`; }
@@ -604,6 +605,50 @@ async function renderCosts() {
     <div class="grid2"><div><h3>By production</h3><table class="small" style="width:100%">${c.projects.map((p) => `<tr><td><a href="#/project/${p.id}">${esc(p.title)}</a></td><td class="muted">${p.budget ? `budget ${usd(Number(p.budget))}` : ''}</td><td style="text-align:right">${usd(p.usd)}</td></tr>`).join('')}
       ${c.unassigned ? `<tr><td class="muted">Voice library and other</td><td></td><td style="text-align:right">${usd(c.unassigned)}</td></tr>` : ''}</table></div>
     <div><h3>By provider</h3><table class="small" style="width:100%">${c.byProvider.map((r) => `<tr><td>${esc(PROVIDER_NAMES[r.provider] || r.provider)}</td><td class="muted">${r.calls} calls</td><td style="text-align:right">${usd(r.usd)}</td></tr>`).join('')}</table></div></div></div>`;
+}
+
+// ------------------------------------------------------------------ ChatGPT run log
+// How the ChatGPT agents are doing the writing work: the queue, each agent's totals and
+// runs, and the latest tasks; with a suggested number of tasks per run for each agent.
+const mins = (s) => (s == null ? '—' : s < 90 ? `${Math.round(s)} s` : `${(s / 60).toFixed(1)} min`);
+const when = (t) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
+async function renderChatGPT() {
+  const days = Number(localStorage.getItem('pw.cgdays') || 7);
+  const d = await api(`/chatgpt/stats?days=${days}`);
+  // Capacity: minutes per task across each agent's runs that finished at least one task.
+  const cap = {};
+  for (const r of d.runs) {
+    if (!r.tasks_done) continue;
+    const c = cap[r.worker] ||= { runs: 0, tasks: 0, seconds: 0 };
+    c.runs++; c.tasks += r.tasks_done; c.seconds += r.seconds;
+  }
+  const advice = (w) => {
+    const c = cap[w]; if (!c || !c.tasks) return '<span class="muted">no runs yet</span>';
+    const per = c.seconds / c.tasks / 60;
+    const fits = Math.max(1, Math.min(40, Math.floor(45 / Math.max(per, 0.5))));
+    return `${(c.tasks / c.runs).toFixed(1)} tasks per run, ${per.toFixed(1)} min per task → about <b>${fits}</b> tasks fit in a 45-minute run`;
+  };
+  const q = d.queue;
+  app.innerHTML = `<div class="card"><div class="row"><h1 class="grow" style="margin:0">ChatGPT</h1>
+      <select id="cgdays" style="width:auto">${[1, 7, 30].map((n) => `<option value="${n}" ${n === days ? 'selected' : ''}>last ${n === 1 ? 'day' : `${n} days`}</option>`).join('')}</select></div>
+    <p class="small muted">The ChatGPT agents doing Playwright's writing and research. Each agent works under its worker name; a run is one agent's calls with no gap over 20 minutes. The number of tasks per run is set in the agent's instructions ("Stop after finishing N tasks"); the suggestion below is how many fit in a 45-minute run at each agent's measured speed. Updates every 30 seconds.</p>
+    <div class="grid2"><div><h3>Queue now</h3><table class="small">
+      <tr><td>Waiting</td><td><b>${q.waiting}</b>${q.claimed ? ` (${q.claimed} being worked on)` : ''}</td></tr>
+      <tr><td>Oldest waiting since</td><td>${when(q.oldest_waiting)}</td></tr>
+      <tr><td>Finished in the last hour</td><td>${q.done_last_hour}</td></tr>
+      <tr><td>Finished in the last day</td><td>${q.done_last_day}</td></tr></table></div></div></div>
+    <div class="card"><h2>Agents</h2>${d.workers.length ? `<table class="small" style="width:100%">
+      <tr class="muted"><td>Agent</td><td>Tasks done</td><td>Handed back</td><td>Rejected answers</td><td>Average task</td><td>Median</td><td>Longest</td><td>Written</td><td>Last finished</td><td>Capacity</td></tr>
+      ${d.workers.map((w) => `<tr><td><b>${esc(w.worker)}</b></td><td>${w.done}</td><td>${w.released}</td><td>${w.rejections}</td><td>${mins(w.avg_task_s)}</td><td>${mins(w.median_task_s)}</td><td>${mins(w.max_task_s)}</td><td>${Number(w.chars).toLocaleString()} chars</td><td>${when(w.last_done)}</td><td>${advice(w.worker)}</td></tr>`).join('')}</table>` : '<p class="muted">No tasks finished in this period yet.</p>'}</div>
+    <div class="card"><h2>Runs</h2>${d.runs.length ? `<table class="small" style="width:100%">
+      <tr class="muted"><td>Agent</td><td>Started</td><td>Length</td><td>Tasks done</td><td>Rejected</td><td>Handed back</td><td>Errors</td><td>Calls</td></tr>
+      ${d.runs.map((r) => `<tr><td>${esc(r.worker)}</td><td>${when(r.started)}</td><td>${mins(r.seconds)}</td><td><b>${r.tasks_done}</b></td><td>${r.rejected}</td><td>${r.released}</td><td>${r.errors}</td><td>${r.calls}</td></tr>`).join('')}</table>` : '<p class="muted">No runs yet.</p>'}</div>
+    <div class="card"><h2>Latest tasks</h2>${d.tasks.length ? `<table class="small" style="width:100%">
+      <tr class="muted"><td>#</td><td>Production</td><td>Step</td><td>Status</td><td>Agent</td><td>Waited</td><td>Took</td><td>Rejected</td><td>Written</td></tr>
+      ${d.tasks.map((t) => `<tr><td>${t.id}</td><td>${esc(t.production || (t.step === 'systematize' ? 'Method Archive' : '—'))}</td><td>${esc(t.step || '')}: ${esc(t.operation)}</td><td>${esc(t.status === 'waiting' && t.claimed_by ? `claimed by ${t.claimed_by}` : t.status)}</td><td>${esc(t.done_by || '')}</td>
+        <td>${mins(((t.claimed_at ? new Date(t.claimed_at) : new Date()) - new Date(t.created_at)) / 1000)}</td><td>${t.claimed_at && t.done_at ? mins((new Date(t.done_at) - new Date(t.claimed_at)) / 1000) : '—'}</td><td>${t.rejections || ''}</td><td>${t.result_chars ? `${Number(t.result_chars).toLocaleString()} chars` : ''}</td></tr>`).join('')}</table>` : '<p class="muted">No tasks yet.</p>'}</div>`;
+  app.querySelector('#cgdays').onchange = (e) => { try { localStorage.setItem('pw.cgdays', e.target.value); } catch {} renderChatGPT(); };
+  pollTimer = setTimeout(() => { if (location.hash === '#/chatgpt') renderChatGPT().catch(() => {}); }, 30000);
 }
 
 // ------------------------------------------------------------------ Method Archive
