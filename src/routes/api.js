@@ -19,8 +19,11 @@ import { save as saveBlob } from '../storage.js';
 import { searchAll, fetchText, fetchResearchSource, parseSourceList } from '../sources.js';
 import { listLogins, saveLogin, deleteLogin } from '../sitelogins.js';
 import { clipMenu } from '../clipmenu.js';
+import { monitor } from '../monitor.js';
 
 export const api = express.Router();
+// The Monitor page's timelines and statistics (src/monitor.js).
+api.use(monitor);
 // The studio's right-click clip menu (src/clipmenu.js).
 api.use(clipMenu);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 10 } });

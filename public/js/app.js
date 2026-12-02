@@ -1,5 +1,6 @@
 import { api, esc, toast, fmtTime, media, ago, act, meta } from './lib.js';
 import { renderStudio } from './studio.js';
+import * as charts from './charts.js';
 
 const app = document.getElementById('app');
 let pollTimer = null;
@@ -54,7 +55,7 @@ async function route() {
     if (page === 'morals') return await renderMorals();
     if (page === 'licences') return await renderLicences();
     if (page === 'costs') return await renderCosts();
-    if (page === 'chatgpt') return await renderChatGPT();
+    if (page === 'chatgpt' || page === 'monitor') return await renderChatGPT();
     if (page === 'logins') return await renderLogins();
     return await renderHome();
   } catch (e) { app.innerHTML = `<div class="card error">${esc(e.message)}</div>`; }
@@ -614,8 +615,92 @@ const mins = (s) => (s == null ? '—' : s < 90 ? `${Math.round(s)} s` : `${(s /
 const when = (t) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
 async function renderChatGPT() {
   const days = Number(localStorage.getItem('pw.cgdays') || 7);
-  const d = await api(`/chatgpt/stats?days=${days}`);
-  // Capacity: minutes per task across each agent's runs that finished at least one task.
+  const [d, m] = await Promise.all([api(`/chatgpt/stats?days=${days}`), api(`/monitor?days=${days}`)]);
+  const chosen = Number(localStorage.getItem('pw.monproj')) || 0;
+  const pid = m.projects.some((p) => p.id === chosen) ? chosen : m.projects[0]?.id;
+  const tl = pid ? await api(`/projects/${pid}/timeline`).catch(() => null) : null;
+  const W = Math.max(560, Math.min(app.clientWidth, 1400) - 60); // the card's inner width
+  const now = m.now;
+  const winStart = now - days * 86400000;
+  // The period charts start at the first activity in the period (with a little room), not at its start.
+  const firstAt = Math.min(now - 3600000, ...m.tasks.map((t) => new Date(t.created_at).getTime()).filter((t) => t >= winStart), ...m.runs.map((r) => new Date(r.started).getTime()));
+  const viewStart = Math.max(winStart, firstAt - Math.max(60000, (now - firstAt) * 0.04));
+  const KINDS4 = ['playwright', 'chatgpt', 'queue', 'you'];
+  const fold = (o) => ({ playwright: o.playwright || 0, chatgpt: o.chatgpt || 0, queue: o.queue || 0, you: (o.you || 0) + (o.worker || 0) });
+
+  // 1-2. The chosen production: master timeline and time per step.
+  let prodHtml = '<p class="muted">No production has activity in this period.</p>';
+  if (tl) {
+    const label = new Map(tl.steps.map((s) => [s.key, s.label]));
+    const segs = tl.segments.map((s) => {
+      const kind = s.kind === 'worker' ? 'you' : s.kind;
+      const extra = s.task ? `<br>Task #${s.task} (${esc(s.operation || '')})${s.worker ? `, ${esc(s.worker)}` : ''}${s.rejections ? `, ${s.rejections} rejected` : ''}` : '';
+      const what = s.kind === 'worker' ? 'Waiting for your GPU voice worker' : charts.KIND[kind].label;
+      return { row: s.step, kind, start: s.start, end: s.end, tip: `<b>${esc(label.get(s.step) || s.step)}</b><br>${what}: ${charts.dur((s.end - s.start) / 1000)}<br>${new Date(s.start).toLocaleString()} – ${new Date(s.end).toLocaleTimeString()}${extra}` };
+    });
+    const marks = tl.marks.map((x) => ({ row: x.step, at: x.at, tip: `<b>${esc(label.get(x.step) || x.step)}</b> failed<br>${new Date(x.at).toLocaleString()}` }));
+    const rows = tl.steps.filter((s) => tl.segments.some((g) => g.step === s.key) || tl.marks.some((g) => g.step === s.key)).map((s) => ({ key: s.key, label: s.label }));
+    const sum = (k) => tl.segments.filter((s) => (k === 'you' ? s.kind === 'you' || s.kind === 'worker' : s.kind === k)).reduce((n, s) => n + (s.end - s.start) / 1000, 0);
+    const idleS = tl.idle.reduce((n, g) => n + (g.end - g.start) / 1000, 0);
+    const elapsed = (tl.end - tl.start) / 1000;
+    const perStep = tl.steps.filter((s) => tl.totals[s.key]).map((s) => ({ label: s.label, values: fold(tl.totals[s.key]) }));
+    prodHtml = rows.length ? `
+      <div class="stat-row">
+        <div><span class="muted tiny">Elapsed so far</span><b>${charts.dur(elapsed)}</b></div>
+        <div><span class="muted tiny">Playwright working</span><b>${charts.dur(sum('playwright'))}</b></div>
+        <div><span class="muted tiny">ChatGPT working</span><b>${charts.dur(sum('chatgpt'))}</b></div>
+        <div><span class="muted tiny">Waiting for ChatGPT</span><b>${charts.dur(sum('queue'))}</b></div>
+        <div><span class="muted tiny">Waiting for you</span><b>${charts.dur(sum('you'))}</b></div>
+        <div><span class="muted tiny">Nothing running</span><b>${charts.dur(idleS)}</b>${elapsed ? ` <span class="muted tiny">(${Math.round((idleS / elapsed) * 100)}%)</span>` : ''}</div>
+      </div>
+      <h3>What ran when</h3>
+      <p class="tiny muted">Each row is a step; the bottom row shows when nothing was running, because the production was waiting for ChatGPT to pick up its next task or for you. Hover over any bar for details.${tl.source !== 'events' ? ' (Partly rebuilt from the activity log: this production started before step timings were recorded.)' : ''}</p>
+      ${charts.timeline({ rows, segs, marks, idle: tl.idle, start: tl.start, end: Math.max(tl.end, tl.start + 60000), width: W })}
+      <h3>Time per step</h3>
+      ${charts.stackedBars({ rows: perStep, width: W })}` : '<p class="muted">This production has not started any step yet.</p>';
+  }
+
+  // 3. Average time per step across productions.
+  const avgRows = m.stepAverages.map((s) => ({ label: s.label, values: fold(s), note: `${s.n} production${s.n === 1 ? '' : 's'}` }));
+  // 4. ChatGPT tasks by kind: average wait in the queue and average working time per task.
+  const ops = {};
+  for (const t of m.tasks) {
+    if (!t.done_at || !t.claimed_at) continue;
+    const k = `${t.step || ''}: ${t.operation}`;
+    const o = (ops[k] ||= { n: 0, queue: 0, chatgpt: 0 });
+    o.n++; o.queue += (new Date(t.claimed_at) - new Date(t.created_at)) / 1000; o.chatgpt += (new Date(t.done_at) - new Date(t.claimed_at)) / 1000;
+  }
+  const opRows = Object.entries(ops).sort((a, b) => (b[1].queue + b[1].chatgpt) / b[1].n - (a[1].queue + a[1].chatgpt) / a[1].n)
+    .map(([k, o]) => ({ label: k === 'systematize: method_systematize' ? 'Method Archive' : k, values: { queue: o.queue / o.n, chatgpt: o.chatgpt / o.n }, note: `${o.n} task${o.n === 1 ? '' : 's'}` }));
+  // 5. Tasks finished per hour (6-hour buckets over 30 days).
+  const span = now - viewStart;
+  const bMs = days > 7 ? 6 * 3600000 : span > 2 * 86400000 ? 3600000 : span > 6 * 3600000 ? 900000 : span > 2 * 3600000 ? 300000 : 60000;
+  const bStart = Math.floor(viewStart / bMs) * bMs;
+  const buckets = [];
+  for (let t = bStart; t <= now; t += bMs) buckets.push({ t, v: 0 });
+  for (const t of m.tasks) {
+    if (t.status !== 'done' || !t.done_at) continue;
+    const i = Math.floor((new Date(t.done_at) - bStart) / bMs);
+    if (buckets[i]) buckets[i].v++;
+  }
+  buckets.forEach((b) => { b.tip = `${new Date(b.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} – ${new Date(b.t + bMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}: <b>${b.v}</b> task${b.v === 1 ? '' : 's'} finished`; });
+  const bLabel = bMs >= 3600000 ? (bMs === 3600000 ? 'hour' : `${bMs / 3600000} hours`) : (bMs === 60000 ? 'minute' : `${bMs / 60000} minutes`);
+  // 6. Tasks waiting for ChatGPT over time (waiting = created and not yet claimed).
+  const ev = [];
+  for (const t of m.tasks) {
+    ev.push([new Date(t.created_at).getTime(), 1]);
+    const out = t.claimed_at || t.done_at; if (out) ev.push([new Date(out).getTime(), -1]);
+  }
+  ev.sort((a, b) => a[0] - b[0]);
+  let level = 0; const points = [];
+  for (const [t, dv] of ev) { level += dv; if (t >= viewStart) points.push({ t, v: Math.max(0, level) }); else points[0] = { t: viewStart, v: Math.max(0, level) }; }
+  if (!points.length || points[0].t > viewStart) points.unshift({ t: viewStart, v: 0 });
+  // 7. Agent runs over time.
+  const workers = [...new Set(m.runs.map((r) => r.worker))].sort();
+  const runSegs = m.runs.map((r) => ({ row: r.worker, kind: 'chatgpt', start: new Date(r.started).getTime(), end: Math.max(new Date(r.ended).getTime(), new Date(r.started).getTime() + 30000),
+    tip: `<b>${esc(r.worker)}</b><br>${new Date(r.started).toLocaleString()} – ${new Date(r.ended).toLocaleTimeString()}<br>${charts.dur((new Date(r.ended) - new Date(r.started)) / 1000)}, ${r.tasks_done} task${r.tasks_done === 1 ? '' : 's'} finished, ${r.calls} calls` }));
+
+  // The agent tables (unchanged from before).
   const cap = {};
   for (const r of d.runs) {
     if (!r.tasks_done) continue;
@@ -629,15 +714,34 @@ async function renderChatGPT() {
     return `${(c.tasks / c.runs).toFixed(1)} tasks per run, ${per.toFixed(1)} min per task → about <b>${fits}</b> tasks fit in a 45-minute run`;
   };
   const q = d.queue;
-  app.innerHTML = `<div class="card"><div class="row"><h1 class="grow" style="margin:0">ChatGPT</h1>
+  app.innerHTML = `<div class="card"><div class="row"><h1 class="grow" style="margin:0">Monitor</h1>
       <select id="cgdays" style="width:auto">${[1, 7, 30].map((n) => `<option value="${n}" ${n === days ? 'selected' : ''}>last ${n === 1 ? 'day' : `${n} days`}</option>`).join('')}</select></div>
-    <p class="small muted">The ChatGPT agents doing Playwright's writing and research. Each agent works under its worker name; a run is one agent's calls with no gap over 20 minutes. The number of tasks per run is set in the agent's instructions ("Stop after finishing N tasks"); the suggestion below is how many fit in a 45-minute run at each agent's measured speed. Updates every 30 seconds.</p>
-    <div class="grid2"><div><h3>Queue now</h3><table class="small">
-      <tr><td>Waiting</td><td><b>${q.waiting}</b>${q.claimed ? ` (${q.claimed} being worked on)` : ''}</td></tr>
-      <tr><td>Oldest waiting since</td><td>${when(q.oldest_waiting)}</td></tr>
-      <tr><td>Finished in the last hour</td><td>${q.done_last_hour}</td></tr>
-      <tr><td>Finished in the last day</td><td>${q.done_last_day}</td></tr></table></div></div></div>
-    <div class="card"><h2>Agents</h2>${d.workers.length ? `<table class="small" style="width:100%">
+    <p class="small muted">How long each step takes, what is slowing productions down, and how the ChatGPT agents are doing. Updates every 30 seconds.</p>
+    <div class="stat-row">
+      <div><span class="muted tiny">Waiting for ChatGPT now</span><b>${q.waiting}</b>${q.claimed ? ` <span class="muted tiny">(${q.claimed} being worked on)</span>` : ''}</div>
+      <div><span class="muted tiny">Oldest waiting since</span><b>${when(q.oldest_waiting)}</b></div>
+      <div><span class="muted tiny">Finished in the last hour</span><b>${q.done_last_hour}</b></div>
+      <div><span class="muted tiny">Finished in the last day</span><b>${q.done_last_day}</b></div>
+    </div></div>
+    <div class="card"><div class="row"><h2 class="grow" style="margin:0">Production</h2>
+      <select id="monproj" style="width:auto;max-width:60%">${m.projects.map((p) => `<option value="${p.id}" ${p.id === pid ? 'selected' : ''}>${esc(p.title)} (${esc(p.status)})</option>`).join('')}</select></div>
+      ${prodHtml}</div>
+    <div class="card"><h2>Average time per step, across productions</h2>
+      <p class="tiny muted">For each step, the average over the productions that reached it in this period.</p>
+      ${avgRows.length ? charts.stackedBars({ rows: avgRows, width: W }) : '<p class="muted">No step timings yet.</p>'}</div>
+    <div class="card"><h2>ChatGPT tasks by kind</h2>
+      <p class="tiny muted">Average per task: how long it waited before an agent claimed it, and how long the agent then took. Slowest first.</p>
+      ${opRows.length ? charts.stackedBars({ rows: opRows, width: W, kinds: ['chatgpt', 'queue'] }) : '<p class="muted">No finished ChatGPT tasks in this period.</p>'}</div>
+    <div class="grid2">
+      <div class="card"><h2>ChatGPT tasks finished per ${bLabel}</h2>${charts.columns({ buckets, bucketMs: bMs, start: bStart, end: now, width: Math.floor(W / 2) - 20, yLabel: 'Tasks finished' })}</div>
+      <div class="card"><h2>Tasks waiting for ChatGPT</h2>${charts.stepLine({ points, start: viewStart, end: now, width: Math.floor(W / 2) - 20, yLabel: 'Tasks waiting' })}</div>
+    </div>
+    <div class="card"><h2>Agent runs</h2>
+      <p class="tiny muted">Each bar is one run of an agent (its calls with no gap over 20 minutes). Gaps between bars are times no agent was working.</p>
+      ${workers.length ? charts.timeline({ rows: workers.map((w) => ({ key: w, label: w })), segs: runSegs, start: viewStart, end: now, width: W, kinds: ['chatgpt'] }) : '<p class="muted">No runs yet.</p>'}</div>
+    <div class="card"><h2>Agents</h2>
+      <p class="tiny muted">The number of tasks per run is set in the agent's instructions; the capacity column is how many fit in a 45-minute run at each agent's measured speed.</p>
+      ${d.workers.length ? `<table class="small" style="width:100%">
       <tr class="muted"><td>Agent</td><td>Tasks done</td><td>Handed back</td><td>Rejected answers</td><td>Average task</td><td>Median</td><td>Longest</td><td>Written</td><td>Last finished</td><td>Capacity</td></tr>
       ${d.workers.map((w) => `<tr><td><b>${esc(w.worker)}</b></td><td>${w.done}</td><td>${w.released}</td><td>${w.rejections}</td><td>${mins(w.avg_task_s)}</td><td>${mins(w.median_task_s)}</td><td>${mins(w.max_task_s)}</td><td>${Number(w.chars).toLocaleString()} chars</td><td>${when(w.last_done)}</td><td>${advice(w.worker)}</td></tr>`).join('')}</table>` : '<p class="muted">No tasks finished in this period yet.</p>'}</div>
     <div class="card"><h2>Runs</h2>${d.runs.length ? `<table class="small" style="width:100%">
@@ -647,8 +751,11 @@ async function renderChatGPT() {
       <tr class="muted"><td>#</td><td>Production</td><td>Step</td><td>Status</td><td>Agent</td><td>Waited</td><td>Took</td><td>Rejected</td><td>Written</td></tr>
       ${d.tasks.map((t) => `<tr><td>${t.id}</td><td>${esc(t.production || (t.step === 'systematize' ? 'Method Archive' : '—'))}</td><td>${esc(t.step || '')}: ${esc(t.operation)}</td><td>${esc(t.status === 'waiting' && t.claimed_by ? `claimed by ${t.claimed_by}` : t.status)}</td><td>${esc(t.done_by || '')}</td>
         <td>${mins(((t.claimed_at ? new Date(t.claimed_at) : new Date()) - new Date(t.created_at)) / 1000)}</td><td>${t.claimed_at && t.done_at ? mins((new Date(t.done_at) - new Date(t.claimed_at)) / 1000) : '—'}</td><td>${t.rejections || ''}</td><td>${t.result_chars ? `${Number(t.result_chars).toLocaleString()} chars` : ''}</td></tr>`).join('')}</table>` : '<p class="muted">No tasks yet.</p>'}</div>`;
+  charts.wireTooltips(app);
   app.querySelector('#cgdays').onchange = (e) => { try { localStorage.setItem('pw.cgdays', e.target.value); } catch {} renderChatGPT(); };
-  pollTimer = setTimeout(() => { if (location.hash === '#/chatgpt') renderChatGPT().catch(() => {}); }, 30000);
+  const mp = app.querySelector('#monproj');
+  if (mp) mp.onchange = (e) => { try { localStorage.setItem('pw.monproj', e.target.value); } catch {} renderChatGPT(); };
+  pollTimer = setTimeout(() => { if (['#/chatgpt', '#/monitor'].includes(location.hash)) renderChatGPT().catch(() => {}); }, 30000);
 }
 
 // ------------------------------------------------------------------ Method Archive
