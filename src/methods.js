@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { q, one, many, log } from './db.js';
 import { register, enqueue } from './jobs.js';
 import * as gen from './providers/gen.js';
+import { pickMoral, moralInstruction } from './morals.js';
 
 // Methods are listed by the playwright's surname: the last word of the name,
 // ignoring suffixes such as "Jr." or "III" ("Lope de Vega" files under Vega,
@@ -180,7 +181,16 @@ export async function writeWork({ project, progress, log: plog }) {
     (mine.length ? `\nThe client's own research sources (the primary record; keep their facts):\n${mine.map((x) => `- ${x.title} <${x.url}>${x.note ? ` (${x.note})` : ''}`).join('\n')}` +
       (rs.provided_text ? `\nWhat they say:\n"""${rs.provided_text.slice(0, 15000)}"""` : '') : '') : '';
   // No length target: the work is as long as the story needs, and the audio is as long as the script.
-  const request = `The request:\n"""${project.prompt}"""\n${brief.style_notes ? `Other wishes: ${brief.style_notes}\n` : ''}${research}\nLength: none is set. Let the material decide how long the ${book ? 'book' : 'play'} is; do not pad or cut to reach a size.`;
+  let request = `The request:\n"""${project.prompt}"""\n${brief.style_notes ? `Other wishes: ${brief.style_notes}\n` : ''}${research}\nLength: none is set. Let the material decide how long the ${book ? 'book' : 'play'} is; do not pad or cut to reach a size.`;
+
+  // The Moral Bank: a moral is drawn on only if one genuinely fits this work.
+  await progress(0.02, 'Checking the Moral Bank');
+  const picked = await pickMoral({ request });
+  if (picked.moral) {
+    request += `\n\n${moralInstruction(picked.moral)}`;
+    await plog(`Moral Bank: drawing on "${picked.moral.title || `moral #${picked.moral.id}`}". ${picked.why}`);
+  } else await plog(`Moral Bank: no moral fits this work. ${picked.why}`);
+  const moral = picked.moral ? { id: picked.moral.id, title: picked.moral.title, body: picked.moral.body, why: picked.why } : null;
 
   // 1. The method's planning stages, in order, each building on the last.
   const notes = [];
@@ -229,7 +239,7 @@ export async function writeWork({ project, progress, log: plog }) {
   const full = `${outline.title.toUpperCase()}\n\n${book ? '' : `CHARACTERS\n${outline.characters.map((c) => `${c.name} — ${c.description}`).join('\n')}\n\n`}${drafted.join('\n\n')}`;
   await q(`UPDATE projects SET source=$2, plan = plan || $3, title = CASE WHEN title IN ('','Untitled') THEN $4 ELSE title END, updated_at=now() WHERE id=$1`,
     [project.id, { origin: 'written', title: outline.title, author: `Written with ${m.playwright}'s method`, text: full },
-      { writing: { method: { id: s.methodId || null, playwright: m.playwright, title: m.title }, notes, outline } }, outline.title]);
+      { writing: { method: { id: s.methodId || null, playwright: m.playwright, title: m.title }, moral, notes, outline } }, outline.title]);
   await q(`UPDATE projects SET plan = jsonb_set(plan, '{brief}', COALESCE(plan->'brief','{}') || $2) WHERE id=$1`, [project.id, { title: outline.title, author: `after ${m.playwright}'s method` }]);
   await plog(`Written with ${m.playwright}'s method: "${outline.title}", ${outline.units.length} ${book ? 'chapters' : 'scenes'}, about ${full.split(/\s+/).length.toLocaleString()} words.`);
   return { message: `"${outline.title}": ${outline.units.length} ${book ? 'chapters' : 'scenes'}, ${full.split(/\s+/).length.toLocaleString()} words (${m.playwright} method)` };

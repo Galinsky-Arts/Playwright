@@ -555,6 +555,24 @@ api.post('/methods/suggest', wrap(async (req, res) => {
   res.json(await suggest({ prompt: String(req.body?.prompt || ''), kind: req.body?.kind }));
 }));
 
+// ------------------------------------------------------------ Moral Bank
+// "Moral of the story" texts, drawn on by the writing step only when one fits the work.
+api.get('/morals', wrap(async (req, res) => { res.json(await many('SELECT * FROM morals ORDER BY id')); }));
+api.post('/morals', wrap(async (req, res) => {
+  const { title = '', body } = req.body || {};
+  if (!String(body || '').trim()) throw bad('A moral needs its text.');
+  res.json(await one('INSERT INTO morals (title, body) VALUES ($1,$2) RETURNING *', [String(title).trim(), String(body).trim()]));
+}));
+api.patch('/morals/:id', wrap(async (req, res) => {
+  const { title, body } = req.body || {};
+  if (body != null && !String(body).trim()) throw bad('A moral needs its text.');
+  const m = await one(`UPDATE morals SET title=COALESCE($2,title), body=COALESCE($3,body), updated_at=now() WHERE id=$1 RETURNING *`,
+    [id(req), title == null ? null : String(title).trim(), body == null ? null : String(body).trim()]);
+  if (!m) return res.status(404).json({ error: 'not found' });
+  res.json(m);
+}));
+api.delete('/morals/:id', wrap(async (req, res) => { await q('DELETE FROM morals WHERE id=$1', [id(req)]); res.json({ ok: true }); }));
+
 // ------------------------------------------------------------------ site logins
 // Passwords for password-protected sites that research sources link to (PAM and the
 // other gated sites). Saved encrypted; the browser only ever sees which sites have one.

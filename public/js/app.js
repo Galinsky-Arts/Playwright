@@ -51,6 +51,7 @@ async function route() {
     if (page === 'voices') return await renderVoices();
     if (page === 'characters') return await renderCharacters();
     if (page === 'methods') return await renderMethods(id ? Number(id) : null);
+    if (page === 'morals') return await renderMorals();
     if (page === 'licences') return await renderLicences();
     if (page === 'costs') return await renderCosts();
     if (page === 'logins') return await renderLogins();
@@ -342,6 +343,7 @@ function renderDetail(el, key, d, m, reload) {
     const w = p.plan.writing;
     if (!w) { el.innerHTML = `${title}<p class="small muted">Not written yet.</p>`; return; }
     el.innerHTML = `${title}<p class="small">Written with <b>${esc(w.method.playwright)}</b>'s method${w.method.id ? ` (<a href="#/methods/${w.method.id}">see the method</a>)` : ''}.</p>
+      ${w.moral ? `<p class="small">Moral drawn from the <a href="#/morals">Moral Bank</a>: <b>${esc(w.moral.title || `#${w.moral.id}`)}</b>. <span class="muted">${esc(w.moral.why || '')}</span></p>` : ''}
       <p class="small"><b>${esc(w.outline.title)}</b>: ${esc(w.outline.logline)}</p>
       <details><summary>Outline (${w.outline.units.length})</summary><ol class="small">${w.outline.units.map((u) => `<li><b>${esc(u.heading)}</b>: ${esc(u.purpose)}</li>`).join('')}</ol></details>
       ${w.notes.map((n) => `<details><summary>${esc(n.stage)}</summary><div class="small" style="white-space:pre-wrap">${esc(n.notes)}</div></details>`).join('')}
@@ -651,6 +653,29 @@ async function renderMethods(openId) {
     if (!['ready', 'failed'].includes(x.status)) pollTimer = setTimeout(() => { if (location.hash === `#/methods/${openId}`) renderMethods(openId); }, 5000);
     el.scrollIntoView({ block: 'start' });
   }
+}
+
+// ------------------------------------------------------------------ Moral Bank
+// "Moral of the story" texts. A written work draws on one only when it genuinely fits.
+async function renderMorals() {
+  const rows = await api('/morals');
+  app.innerHTML = `<div class="card"><h1>Moral Bank</h1>
+      <p class="small muted">"Moral of the story" texts. When a new play or book is written, Playwright checks this bank and draws on a moral only when one genuinely fits the work; most works use none.</p></div>
+    <div class="card"><h2>Morals (${rows.length})</h2>${rows.length ? `<div class="list">${rows.map((m) => `<div data-nodraft style="margin-bottom:16px">
+      <input data-title="${m.id}" value="${esc(m.title)}" placeholder="Short label (optional)">
+      <textarea data-body="${m.id}" style="min-height:110px">${esc(m.body)}</textarea>
+      <div class="row"><button class="sm" data-save="${m.id}">Save changes</button><button class="sm" data-del="${m.id}">Remove</button></div></div>`).join('')}</div>` : '<p class="small muted">None yet.</p>'}</div>
+    <div class="card"><h2>Add a moral</h2>
+      <label>Short label (optional)</label><input id="mo_title">
+      <label>The moral</label><textarea id="mo_body" style="min-height:140px"></textarea>
+      <button class="primary" id="mo_save">Add to the bank</button></div>`;
+  const v = (i) => app.querySelector(`#${i}`);
+  v('mo_save').onclick = (e) => act(e.target, async () => { await api('/morals', { body: { title: v('mo_title').value, body: v('mo_body').value } }); clearDrafts('#/morals'); route(); }, 'Added');
+  app.querySelectorAll('[data-save]').forEach((b) => (b.onclick = () => act(b, async () => {
+    const k = b.dataset.save;
+    await api(`/morals/${k}`, { method: 'PATCH', body: { title: app.querySelector(`[data-title="${k}"]`).value, body: app.querySelector(`[data-body="${k}"]`).value } });
+  }, 'Saved')));
+  app.querySelectorAll('[data-del]').forEach((b) => (b.onclick = () => confirm('Remove this moral from the bank?') && act(b, async () => { await api(`/morals/${b.dataset.del}`, { method: 'DELETE' }); route(); })));
 }
 
 // ------------------------------------------------------------------ site logins
