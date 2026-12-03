@@ -218,6 +218,81 @@ def speak_orpheus(voice, line):
 SPEAK = {"chatterbox": speak_chatterbox, "dia": speak_dia, "orpheus": speak_orpheus}
 
 
+# ------------------------------------------------------------------ blending voices
+# A blended voice is made from several reference recordings until no source is recognisable
+# above the threshold. Recognition of a source = (similarity - DIFF) / (SAME - DIFF), clamped
+# to 0..1: similarity is Chatterbox's speaker-encoder cosine between the blend and the source,
+# DIFF the typical similarity of two different people in this pool (median of the source
+# pairs) and SAME that of a person with their own copy (0.94 measured). Each round averages
+# the sources' speaker embeddings, weighting a source less the more it is still recognised,
+# speaks a passage, and speaks the next round from that passage's own sound (so the first
+# source's sound does not dominate); another source is added while any is still recognisable.
+SAME = 0.94
+
+
+def snap(c):
+    from chatterbox.tts import Conditionals
+    from chatterbox.models.t3.modules.cond_enc import T3Cond
+    d = lambda v: v.detach().clone() if torch.is_tensor(v) else v
+    return Conditionals(T3Cond(speaker_emb=d(c.t3.speaker_emb), cond_prompt_speech_tokens=d(c.t3.cond_prompt_speech_tokens), emotion_adv=d(c.t3.emotion_adv)), {k: d(v) for k, v in c.gen.items()})
+
+
+def blend(job):
+    import itertools, librosa
+    from chatterbox.tts import Conditionals
+    from chatterbox.models.t3.modules.cond_enc import T3Cond
+    m = chatterbox()
+    v = job["voice"]; threshold = float(v.get("threshold") or 0.5); passage = job["line"]["text"]
+    paths = [reference({"ref": s["ref"], "ref_url": s["ref_url"]})["path"] for s in v["sources"]]
+    def conds(p):
+        m.prepare_conditionals(p, exaggeration=0.5); return snap(m.conds)
+    def ve(p):
+        x, _ = librosa.load(p, sr=16000); e = np.asarray(m.ve.embeds_from_wavs([x], sample_rate=16000)).mean(0); return e / np.linalg.norm(e)
+    src = [conds(p) for p in paths]; emb = [ve(p) for p in paths]
+    # Other characters' blended voices in this production: the new voice must not be
+    # recognisable as any of them either.
+    avoid = [ve(reference({"ref": a["ref"], "ref_url": a["ref_url"]})["path"]) for a in v.get("avoid") or []]
+    seed = int(v.get("seed") or 0)
+    pairs = [float(a @ b) for a, b in itertools.combinations(emb, 2)]
+    DIFF = float(np.median(pairs))
+    rec = lambda sim: max(0.0, min(1.0, (sim - DIFF) / (SAME - DIFF)))
+    n = len(src); recs = [1.0] + [0.0] * (n - 1); n_used = min(2, n); prompt_from = src[0]; rounds = []; best = None
+    # How much each source already sounds like another character's blended voice: such a source
+    # is given less weight, so the new blend is steered away from the voices already cast.
+    for k in range(1, int(v.get("max_rounds") or (n + 4)) + 1):
+        used = list(range(n_used))
+        src_like_others = [max([rec(float(emb[i] @ a)) for a in avoid] or [0.0]) for i in used]
+        w = torch.tensor([max(0.05, 1.0 - recs[i]) * max(0.05, 1.0 - src_like_others[j]) for j, i in enumerate(used)], dtype=torch.float32); w = w / w.sum()
+        spk = sum(wi * src[i].t3.speaker_emb for wi, i in zip(w, used)); spk = spk / spk.norm(dim=-1, keepdim=True) * src[0].t3.speaker_emb.norm(dim=-1, keepdim=True)
+        gen = dict(prompt_from.gen); gen["embedding"] = sum(wi * src[i].gen["embedding"] for wi, i in zip(w, used))
+        m.conds = Conditionals(T3Cond(speaker_emb=spk, cond_prompt_speech_tokens=prompt_from.t3.cond_prompt_speech_tokens, emotion_adv=prompt_from.t3.emotion_adv), gen)
+        torch.manual_seed(seed + k)
+        wav = m.generate(passage, exaggeration=0.45, cfg_weight=0.3).squeeze().cpu().numpy()
+        out = os.path.join(TMP, f"blend-{job['id']}-{k}.wav"); sf.write(out, wav, m.sr)
+        e = ve(out); recs = [rec(float(e @ x)) for x in emb]; like_others = [rec(float(e @ x)) for x in avoid]
+        heard = heard_score(wav, m.sr, passage)[0] if CHECK else None
+        rounds.append({"round": k, "sources_mixed": n_used, "weights": [round(float(x), 3) for x in w], "recognition": [round(r, 3) for r in recs], "like_other_characters": [round(r, 3) for r in like_others], "words_heard": heard})
+        say(f"blend #{job['id']} round {k}: {n_used} sources, recognition {[round(r, 2) for r in recs]}, like other characters {[round(r, 2) for r in like_others]}")
+        prompt_from = conds(out)  # the next round always builds on this blend's own sound
+        too_like_other = bool(like_others) and max(like_others) > threshold
+        worst = max(recs + like_others)
+        intelligible = heard is None or heard >= CHECK_MIN
+        if intelligible and (best is None or worst < best[0]):
+            best = (worst, out, k, n_used)
+        if max(recs) <= threshold and not too_like_other and n_used >= 2 and intelligible:
+            break
+        if n_used < n:
+            n_used += 1
+    # The best round is kept (the last can be worse). If no round got every source and every
+    # other character under the threshold, the result says so: the pool needs more voices that
+    # fit this character.
+    worst, out, k_best, used_best = best if best else (max(recs + like_others), out, len(rounds), n_used)
+    # Recognition is checked against every candidate (used or not), so "reached" means at most the
+    # threshold for each voice the blend was made from and for every other character's voice.
+    return out, {"rounds": rounds, "best_round": k_best, "sources_used": used_best, "worst_recognition": round(worst, 3), "diff": round(DIFF, 3), "same": SAME, "threshold": threshold,
+                 "reached": worst <= threshold}
+
+
 # Each model makes about 30-40 seconds at most per request, so a long line (a narrator's
 # paragraph) is spoken sentence by sentence and joined with short pauses.
 def pieces(text, size=300):
@@ -313,7 +388,7 @@ def main():
         if MAX_JOBS and done >= MAX_JOBS or MAX_MINUTES and time.time() - started > MAX_MINUTES * 60:
             say(f"stopping after {done} lines"); return
         # Ask for lines for the model already loaded first (switching models takes a minute).
-        r = post("/worker/claim", json={"engines": ENGINES, "worker": NAME, "prefer": next(iter(models), ""), "protocol": 3})
+        r = post("/worker/claim", json={"engines": ENGINES, "worker": NAME, "prefer": next(iter(models), ""), "protocol": 4})
         if r.status_code == 401:
             sys.exit(f"The app refused the token: {r.json().get('error')}")
         job = r.json().get("job")
@@ -322,6 +397,17 @@ def main():
         idle = 2
         line = job["line"]
         t = time.time()
+        if job.get("kind") == "blend":
+            try:
+                path, result = blend(job)
+                with open(path, "rb") as f:
+                    res = post(f"/worker/jobs/{job['id']}/result", files={"audio": ("blend.wav", io.BytesIO(f.read()), "audio/wav")}, data={"result": json.dumps(result)})
+                done += 1
+                say(f"blend #{job['id']} done in {time.time() - t:.0f}s ({len(result['rounds'])} rounds, below threshold: {result['reached']})")
+            except Exception as e:
+                say(f"blend #{job['id']} failed: {e}"); traceback.print_exc()
+                post(f"/worker/jobs/{job['id']}/fail", json={"error": str(e)[:900], "retry": True}); done += 1
+            continue
         try:
             audio, sr, score = speak_checked(job["engine"], job["voice"], line)
             buf = io.BytesIO(); sf.write(buf, audio, sr, format="WAV"); buf.seek(0)

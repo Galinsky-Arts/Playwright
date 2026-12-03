@@ -63,6 +63,24 @@ export async function designVoice(provider, args) {
   // built-in voices only.
   const gpu = await import('../gpuvoices.js');
   if (gpu.isGpu(provider)) {
+    if (provider === 'blended') {
+      // When no blend can be made for this character (too few fitting voices left, or no blend
+      // gets every source to 50% or below), the production's fallback engine designs the voice
+      // instead (settings.blendFallback: 'fish' (Fish Audio Drama 3, the default), 'chatterbox',
+      // 'dia' or 'orpheus'). Casting never stops for it.
+      try { return await blendedVoice(gpu, args); } catch (e) {
+        chatgpt.passWaiting(e);
+        const { current } = await import('../costs.js');
+        const { one, log } = await import('../db.js');
+        const pid = current().projectId;
+        const set = pid ? (await one(`SELECT settings->>'blendFallback' AS fb FROM projects WHERE id=$1`, [pid]))?.fb : null;
+        const fb = [set, process.env.BLEND_FALLBACK_PROVIDER, 'fish', 'chatterbox', 'minimax'].filter(Boolean).find((p) => p !== 'blended' && voices.available(p));
+        if (!fb) throw e;
+        if (pid) await log(pid, `${String(args.name || 'A character').split(' (')[0]}: no blended voice (${e.message.slice(0, 220)}). Voiced with ${voices.VOICE_PROVIDERS[fb]?.label || fb} instead.`, 'warn');
+        const d = await designVoice(fb, args);
+        return { ...d, provider: fb, fellBackFrom: 'blended', fallbackReason: e.message.slice(0, 500) };
+      }
+    }
     if (provider === 'orpheus') {
       // Eight built-in voices: each character gets the one of its sex least used in this production.
       const { current } = await import('../costs.js');
@@ -191,3 +209,53 @@ export async function sfx(provider, args) {
 export const cloneVoice = voices.clone;
 export const listStock = (p, q) => (fake() ? [{ id: 'fake-stock', name: 'Test voice', description: 'test' }] : voices.listStock(p, q));
 export { withSafePrompt as _withSafePrompt };
+
+// A blended voice for one character: the library voices (with samples) that fit the character
+// are chosen, then the GPU worker blends them until none is recognisable above 50%.
+async function blendedVoice(gpu, { name, description }) {
+  const { many } = await import('../db.js');
+  const { current } = await import('../costs.js');
+  const pid = current().projectId;
+  const pool = await many(`SELECT v.id, v.name, v.provider, v.description, v.gender, v.age, v.sample_path FROM voices v
+                           WHERE v.sample_path IS NOT NULL AND v.provider <> 'blended' AND v.description <> ''
+                           ORDER BY v.updated_at DESC LIMIT 200`);
+  // A source voice belongs to one character only: voices already used as a blend source, or cast
+  // directly, for any other character in this production are left out.
+  const taken = new Set();
+  if (pid) {
+    const cast = await many(`SELECT v.id, v.provider, v.provider_voice_id FROM project_cast pc JOIN characters c ON c.id=pc.character_id
+                             JOIN voices v ON v.id=c.voice_id WHERE pc.project_id=$1`, [pid]);
+    for (const v of cast) {
+      taken.add(Number(v.id));
+      if (v.provider === 'blended') for (const s of gpu.voiceSpec({ provider_voice_id: v.provider_voice_id }).blend?.sources || []) taken.add(Number(s.voice_id));
+    }
+  }
+  const free = pool.filter((v) => !taken.has(Number(v.id)));
+  if (free.length < 2) throw Object.assign(new Error(`Blended voices are mixed from voices in your library, and fewer than two are left for ${name}: every other voice with a sample is already used as a source, or cast, for another character in this production (a source voice is never shared). Add more voices that fit, then recast ${name}.`), { permanent: true });
+  const pick = await structured({
+    system: 'You choose source voices for blending a new voice for a radio-drama character. A blend sounds like a mixture of its sources, so every source must fit the character: the same sex, a similar age, and the same racial or ethnic identity, community and accent wherever the character\'s description states them. Never include a voice from another country, community or accent to make up the numbers: fewer good sources are better than one wrong one.',
+    prompt: `Character's voice description:\n${String(description).slice(0, 2500)}\n\nLibrary voices (index: name | provider | description):\n${free.map((v, i) => `${i}: ${v.name} | ${v.provider} | ${String(v.description).replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}\n\nList every voice that fits, up to 8, best first (the blend adds them one at a time until none is recognisable above 50%, and uses only as many as it needs), and say in one sentence why each fits. If fewer than two fit, list only those that do.`,
+    schema: { type: 'object', properties: { picks: { type: 'array', items: { type: 'object', properties: { index: { type: 'integer' }, why: { type: 'string' } }, required: ['index', 'why'] } } }, required: ['picks'] },
+    operation: 'blend_sources', maxTokens: 4000,
+    fake: () => ({ picks: free.slice(0, 8).map((v, i) => ({ index: i, why: 'test' })) }),
+  });
+  const chosen = [...new Map((pick.picks || []).filter((p) => free[p.index]).map((p) => [p.index, { ...free[p.index], why: p.why }])).values()].slice(0, 8);
+  if (chosen.length < 2) throw Object.assign(new Error(`Not enough voices in the library fit ${name} to blend (found ${chosen.length}). Add or design voices that fit this character first, then recast it.`), { permanent: true });
+  // Each character starts from a different source and seed, and must not sound like any other
+  // blended voice already cast in this production.
+  const h = [...String(name)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const ordered = chosen.map((_, i) => chosen[(i + h) % chosen.length]);
+  const others = pid ? await many(`SELECT v.name, v.provider_voice_id FROM project_cast pc JOIN characters c ON c.id=pc.character_id JOIN voices v ON v.id=c.voice_id
+                                   WHERE pc.project_id=$1 AND v.provider='blended'`, [pid]) : [];
+  const avoid = others.map((o) => ({ name: o.name, ref: gpu.voiceSpec({ provider_voice_id: o.provider_voice_id }).ref })).filter((a) => a.ref);
+  const b = await gpu.blendVoice({ sources: ordered.map((v) => ({ ref: v.sample_path, voice_id: v.id, name: v.name })), avoid, seed: h % 100000 });
+  const { ensureLocal } = await import('../storage.js');
+  const sample = await fs.promises.readFile(await ensureLocal(b.ref));
+  // A blend must be at most 50% recognisable as every voice it was made from (and as every other
+  // character's voice): one that is not is never used.
+  if (!b.result?.reached) throw Object.assign(new Error(`${name}'s blend did not get every source voice to 50% recognition or below: the best was ${Math.round((b.result?.worst_recognition || 1) * 100)}% after blending ${b.result?.sources_used || chosen.length} of the ${chosen.length} library voices that fit and are free. Add more voices that fit ${name} (a voice is never shared between characters), then recast.`), { permanent: true });
+  // Only the voices the blend actually used are this character's sources; the rest stay free for others.
+  const used = ordered.slice(0, b.result.sources_used || ordered.length);
+  return { providerVoiceId: gpu.makeSpec({ ref: b.ref, blend: { sources: used.map((v) => ({ voice_id: v.id, name: v.name, why: v.why })), candidates: ordered.length, avoided: avoid.map((a) => a.name), rounds: b.result?.rounds || [], best_round: b.result?.best_round, worst_recognition: b.result?.worst_recognition, reached: b.result?.reached, job: b.jobId } }),
+    sample, sampleExt: (b.ref.split('.').pop() || 'wav'), blendedFrom: used.map((v) => v.name) };
+}
