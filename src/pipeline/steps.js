@@ -3,6 +3,8 @@ import { q, one, many } from '../db.js';
 import { config } from '../config.js';
 import * as gen from '../providers/gen.js';
 import { available as voiceAvailable } from '../providers/voices.js';
+import { isFree } from '../providers/freevoices.js';
+import * as tier from '../freetier.js';
 import { searchAll, fetchText, chunk, fetchResearchSource, parseSourceList } from '../sources.js';
 import { enqueueClips } from './clips.js';
 import { layout } from './layout.js';
@@ -39,8 +41,9 @@ export const stepsFor = (kind, mode = 'adapt') => {
 };
 
 export function defaultSettings(kind) {
-  // Chatterbox on your GPU worker is the default once the worker is enabled (TTS_WORKER_TOKEN).
-  const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'chatterbox', 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
+  // Chatterbox on your GPU worker is the default once the worker is enabled (TTS_WORKER_TOKEN);
+  // then the free voice pool when any free provider has a key. DEFAULT_VOICE_PROVIDER overrides.
+  const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'chatterbox', 'free_pool', 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
   return {
     voiceProvider,
     // Music and effects come from the public-domain library by default (no cost). The
@@ -328,11 +331,13 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
   // play reuses the first one's cast); only characters without a voice are designed.
   const existing = new Map();
   for (const x of speakers) {
-    const ch = await one(`SELECT c.*, v.description AS voice_description FROM characters c LEFT JOIN voices v ON v.id=c.voice_id
+    const ch = await one(`SELECT c.*, v.description AS voice_description, v.provider AS voice_provider FROM characters c LEFT JOIN voices v ON v.id=c.voice_id
                           WHERE lower(c.work)=lower($1) AND lower(c.name)=lower($2)`, [work, x.name || 'Narrator']);
     if (ch) existing.set(String(x.name || 'Narrator').toLowerCase(), ch);
   }
-  const needVoice = speakers.filter((x) => !existing.get(String(x.name || 'Narrator').toLowerCase())?.voice_id || s.recastVoices === true);
+  // With free voices, a banked voice from a paid provider is not reused (it would cost money).
+  const keepsVoice = (c) => !!c?.voice_id && s.recastVoices !== true && (s.voiceProvider !== 'free_pool' || isFree(c.voice_provider));
+  const needVoice = speakers.filter((x) => !keepsVoice(existing.get(String(x.name || 'Narrator').toLowerCase())));
   // Cast the new voices together, against the voices already cast, so every voice is
   // unmistakably different. Accents are NOT a way of telling characters apart: each
   // character's accent comes from the Speech & dialect specification (one accent per
@@ -359,6 +364,8 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     }
   }
   let reused = 0, designed = 0;
+  // Free voices: what this casting has promised each provider, and voices already taken.
+  const pool = s.voiceProvider === 'free_pool' ? { planned: {}, usedVoices: await tier.voicesInUse(project.id) } : null;
   for (let i = 0; i < speakers.length; i++) {
     const name = speakers[i].name || 'Narrator';
     await progress(i / speakers.length, `Casting ${name}`);
@@ -375,12 +382,12 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     await q(`UPDATE clips SET character_id=$3 WHERE project_id=$1 AND params->>'character_name' = $2`, [project.id, speakers[i].name, ch.id]);
     // A character in the bank keeps its voice: one voice per character, never a new one
     // each time (unless this production asks to recast with settings.recastVoices).
-    if (ch.voice_id && s.recastVoices !== true) { reused++; continue; }
+    if (keepsVoice({ ...ch, voice_provider: existing.get(name.toLowerCase())?.voice_provider ?? (await one('SELECT provider FROM voices WHERE id=$1', [ch.voice_id]))?.provider })) { reused++; continue; }
     const newBrief = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || ch.voice_brief || '';
     await q(`UPDATE characters SET voice_brief=$2, description=COALESCE(NULLIF($3, ''), description),
                performance = COALESCE(performance, '{}'::jsonb) || jsonb_build_object('accent_tag', $4::text), updated_at=now() WHERE id=$1`,
       [ch.id, newBrief, prof.description || '', prof.accent_tag || accentFor(dialect, name)?.tag || '']);
-    await designCharacterVoice({ project, ch, name, prof: { ...prof, voice_brief: newBrief }, isNarrator, log, progress: (m) => progress(i / speakers.length, m) });
+    await designCharacterVoice({ project, ch, name, prof: { ...prof, voice_brief: newBrief }, isNarrator, log, pool, progress: (m) => progress(i / speakers.length, m) });
     designed++;
   }
   return { message: `${speakers.length} roles: ${reused} voices reused from the bank, ${designed} newly designed` };
@@ -388,10 +395,18 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
 
 // Design one character's voice from its brief (with a three-minute reference reading)
 // and give it to the character. Used by casting and by the voice check's redesigns.
-async function designCharacterVoice({ project, ch, name, prof, isNarrator, log, progress }) {
+async function designCharacterVoice({ project, ch, name, prof, isNarrator, log, progress, pool }) {
   const s = project.settings; const research = project.research || {};
   const work = project.plan.brief?.title || project.title;
   const brief = P.voiceDesignBrief({ name, work, prof, intensity: s.intensity, isNarrator, research: { ...research, radioVoice: s.radioVoice }, kind: project.kind });
+  // Free voices are stock voices: no reference reading is needed, only a short sample.
+  if (s.voiceProvider === 'free_pool') {
+    await progress(`Choosing a free voice for ${name}`);
+    const p = pool || { planned: {}, usedVoices: await tier.voicesInUse(project.id) };
+    const need = Math.max(200, await tier.partLength(project.id, ch.id));
+    const d = await tier.castFree({ name, prof, brief, previewText: P.previewLine(name, research, project), need, planned: p.planned, usedVoices: p.usedVoices, log });
+    return saveVoice({ project, ch, name, work, brief, prof, d, provider: d.provider });
+  }
   // About three minutes of reference speech, written for this character, so the
   // provider learns the voice and accent thoroughly.
   await progress(`Writing a three-minute reference reading for ${name}`);
@@ -409,17 +424,21 @@ Their voice and accent: ${prof.voice_brief || ''}
   try {
     await progress(`Designing the voice for ${name}`);
     const d = await designWithFallbacks(s.voiceProvider, { name, work, brief, prof, isNarrator, previewText: ref.passage, log });
-    const { save: saveBlob } = await import('../storage.js');
-    const sample = d.sample ? await saveBlob('voices', d.sampleExt || 'mp3', d.sample) : null;
-    const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, gender, age, sample_path, origin, tags)
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$9,$8) RETURNING id`,
-      [`${name} — ${work}`.slice(0, 120), s.voiceProvider, d.providerVoiceId, brief, prof.gender || null, prof.age || null, sample, [work, project.kind].filter(Boolean), d.stock ? 'stock' : 'designed']);
-    await q('UPDATE characters SET voice_id=$2, updated_at=now() WHERE id=$1', [ch.id, v.id]);
-    return v.id;
+    return saveVoice({ project, ch, name, work, brief, prof, d, provider: s.voiceProvider });
   } catch (e) {
     await log(`Could not get a voice for ${name}: ${e.message}`, 'warn');
     throw e;
   }
+}
+
+async function saveVoice({ project, ch, name, work, brief, prof, d, provider }) {
+  const { save: saveBlob } = await import('../storage.js');
+  const sample = d.sample ? await saveBlob('voices', d.sampleExt || 'mp3', d.sample) : null;
+  const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, gender, age, sample_path, origin, tags)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$9,$8) RETURNING id`,
+    [`${name} — ${work}`.slice(0, 120), provider, d.providerVoiceId, brief, prof.gender || null, prof.age || null, sample, [work, project.kind].filter(Boolean), d.stock ? 'stock' : 'designed']);
+  await q('UPDATE characters SET voice_id=$2, updated_at=now() WHERE id=$1', [ch.id, v.id]);
+  return v.id;
 }
 
 // ---------------------------------------------------------------- voice check
@@ -481,7 +500,42 @@ STEP_DEFS.voicecheck.run = async ({ project, progress, log }) => {
 };
 
 // ---------------------------------------------------------------- perform / sfx / music
-STEP_DEFS.perform.run = async ({ project }) => ({ fanout: await enqueueClips(project.id, 'perform', ['voice']), message: await alreadyMade(project.id, 'voice', 'lines') });
+STEP_DEFS.perform.run = async ({ project, progress, log }) => {
+  const recast = await recastExhaustedFreeVoices({ project, progress, log });
+  const made = await alreadyMade(project.id, 'voice', 'lines');
+  return { fanout: await enqueueClips(project.id, 'perform', ['voice']), message: recast ? `${made}; ${recast} recast to another free provider` : made };
+};
+
+// A character on a free provider keeps that voice for the whole play. If the provider's
+// allowance can no longer carry what the character still has to say, the character is
+// recast with another free provider before any line is spoken, and every line already
+// recorded in the old voice is recorded again, so the voice never changes mid-play.
+async function recastExhaustedFreeVoices({ project, progress, log }) {
+  const cast = await many(`SELECT c.*, v.provider FROM project_cast pc JOIN characters c ON c.id=pc.character_id
+                           JOIN voices v ON v.id=c.voice_id WHERE pc.project_id=$1`, [project.id]);
+  const free = cast.filter((c) => isFree(c.provider));
+  if (!free.length) return 0;
+  // What each provider still has to carry for this production.
+  const owed = {};
+  for (const c of free) owed[c.provider] = (owed[c.provider] || 0) + await tier.partLength(project.id, c.id);
+  let n = 0;
+  const pool = { planned: {}, usedVoices: await tier.voicesInUse(project.id) };
+  const research = project.research || {};
+  for (const c of free) {
+    const part = await tier.partLength(project.id, c.id);
+    if (!part || (await tier.remaining(c.provider)) >= owed[c.provider]) continue;
+    owed[c.provider] -= part;
+    await progress?.(0, `Recasting ${c.name}: ${c.provider}'s free allowance cannot carry the rest of the part`);
+    const prof = (research.characters || []).find((x) => x.name.toLowerCase() === c.name.toLowerCase()) || {};
+    await q(`UPDATE clips SET status='pending', audio_path=NULL, duration_ms=NULL WHERE project_id=$1 AND character_id=$2 AND track='voice'`, [project.id, c.id]);
+    const need = await tier.partLength(project.id, c.id);
+    const d = await tier.castFree({ name: c.name, prof, brief: c.voice_brief || '', previewText: P.previewLine(c.name, research, project), need, planned: pool.planned, usedVoices: pool.usedVoices, log });
+    await saveVoice({ project, ch: c, name: c.name, work: project.plan?.brief?.title || project.title, brief: c.voice_brief || '', prof, d, provider: d.provider });
+    await log(`${c.name} recast with ${d.provider} (the previous free allowance could not carry the rest of the part); their lines will be recorded again in the new voice.`, 'warn');
+    n++;
+  }
+  return n;
+}
 
 // Shown when a re-run finds every clip of a track already made.
 async function alreadyMade(projectId, track, noun) {

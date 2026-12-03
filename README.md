@@ -26,6 +26,7 @@ The **studio** is a multitrack timeline. Click any clip to change its words or d
 | Music (generated) | Mozart AI (Hans 2.0; the default music source once `MOZART_API_KEY` is set), Stable Audio, Google Lyria, Mureka, ElevenLabs Music / Stable Audio via fal.ai, MiniMax Music | `STABILITY_API_KEY`, `GEMINI_API_KEY`, `MUREKA_API_KEY`, `FAL_KEY`, `MINIMAX_API_KEY`, `MOZART_API_KEY` |
 | Sound effects (default) | The same public-domain library (Freesound, Wikimedia Commons) | none |
 | Sound effects (generated) | Stable Audio, ElevenLabs SFX, ElevenLabs SFX / Stable Audio via fal.ai | `STABILITY_API_KEY`, `ELEVENLABS_API_KEY`, `FAL_KEY` |
+| Free voices (the default when any of these keys is set: each character gets one free provider and voice for the whole play, and each allowance is used up to 90%, tracked on the Costs page) | Google Chirp 3 HD / Neural2 / WaveNet, ElevenLabs free, Hume, Cartesia, Inworld, Deepgram, Rime, Azure, Speechify, Murf, Gradium, Unreal Speech, Speechmatics, Amazon Polly | `GOOGLE_TTS_API_KEY`, `ELEVENLABS_API_KEY`, `HUME_API_KEY`, `CARTESIA_API_KEY`, `INWORLD_API_KEY`, `DEEPGRAM_API_KEY`, `RIME_API_KEY`, `AZURE_SPEECH_KEY` + `AZURE_SPEECH_REGION`, `SPEECHIFY_API_KEY`, `MURF_API_KEY`, `GRADIUM_API_KEY`, `UNREAL_SPEECH_API_KEY`, `SPEECHMATICS_API_KEY`, `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` + `AWS_REGION`, `GEMINI_FREE_API_KEY` (a key from a Google project with no billing: never the paid `GEMINI_API_KEY`), `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`, `KOKORO_URL` + `KOKORO_TOKEN` (see below). Override an allowance with `FREE_LIMIT_<PROVIDER>`, its renewal with `FREE_PERIOD_<PROVIDER>` (`month` or `once`), the order with `FREE_RANK_<PROVIDER>` |
 | Email | Resend or any SMTP server | `RESEND_API_KEY` + `MAIL_FROM`, or `SMTP_URL` |
 
 Music and sound effects come from the public-domain library unless a production chooses a generator. The library keeps only public-domain and CC0 recordings (set `LIBRARY_ALLOW_ATTRIBUTION=1` to also accept CC BY and CC BY-SA, with credit) and keeps a credit line for every recording it uses. Dated 78rpm records are public domain in the United States only; set `LIBRARY_US_PUBLIC_DOMAIN=0` to leave them out for worldwide distribution. `LIBRARY_SOURCES` limits the sources (a comma-separated subset of `openverse,commons,archive`). When the library has nothing that fits a cue, the cue is left silent, unless the production (or `DEFAULT_MUSIC_FALLBACK` / `DEFAULT_SFX_FALLBACK`) names a generator to make it instead. `DEFAULT_MUSIC_PROVIDER` and `DEFAULT_SFX_PROVIDER` change the default source.
@@ -54,3 +55,14 @@ DATABASE_URL=postgres://... FAKE_PROVIDERS=1 npm start
 ## Licences
 
 The **Licences** page lists who owns the music each generator makes and whether it can be released, from each company's own terms (`src/licences.js`). Where a company licenses its API differently from its app, or a model is reached through fal rather than its maker's own API, each gets its own row.
+
+## Kokoro: free voices with no limit
+
+`kokoro-server/` is a small server for the open Kokoro-82M voice model (Apache-2.0), about 28 English voices, British and American. It needs about 700 MB of memory, more than the app's Render instance has, so it runs on a free Hugging Face Space (CPU basic: 2 vCPU, 16 GB):
+
+1. On huggingface.co, create a new Space with the **Docker** SDK and **CPU basic** hardware.
+2. Upload the four files in `kokoro-server/` to it.
+3. In the Space's settings, add a secret `KOKORO_TOKEN` with a long random value.
+4. On the Playwright service, set `KOKORO_URL` to the Space's address (`https://<user>-<space>.hf.space`) and `KOKORO_TOKEN` to the same value.
+
+A free Space sleeps after two days without use; the first request after that waits a minute or two while it wakes. Kokoro has no allowance, so the free pool gives it whatever parts the other providers cannot carry.
