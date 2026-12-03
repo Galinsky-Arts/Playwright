@@ -40,7 +40,7 @@ export async function renderStudio(root, projectId) {
     <div class="studio-bar">
       <a class="btn sm" href="#/project/${projectId}">← ${esc(project.title)}</a>
       <button id="play" class="primary">▶ Play</button>
-      <span class="time" id="time">0:00</span>
+      <input class="time" id="time" value="0:00" inputmode="decimal" spellcheck="false" title="Type a time (e.g. 1:05, 1:02:30 or 75.5) and press Enter to move the playhead there" aria-label="Playhead time">
       <span class="muted small" title="Ctrl or ⌘ + scroll (or pinch) zooms across, around the pointer">Zoom</span><input type="range" id="zoom" min="0" max="1000" value="${xToSlider(pxPerSec)}" style="width:140px">
       <button class="sm" id="fit" title="Fit the whole play in the window">Fit</button>
       <span class="muted small" title="Alt + scroll changes the height of the rows">Height</span><input type="range" id="yzoom" min="${Y_MIN}" max="${Y_MAX}" step="0.1" value="${yZoom}" style="width:100px">
@@ -144,7 +144,7 @@ export async function renderStudio(root, projectId) {
   const seek = (ms) => { const was = !!playing; stop(); playhead = Math.max(0, ms); tick(); if (was) play(); };
   function tick() {
     const ms = pos();
-    $('#time').textContent = fmtTime(ms);
+    const te = $('#time'); if (document.activeElement !== te) te.value = fmtTime(ms);
     const ph = inner.querySelector('.playhead'); if (ph) ph.style.left = `${(ms / 1000) * pxPerSec}px`;
     if (playing) {
       const x = (ms / 1000) * pxPerSec;
@@ -154,6 +154,24 @@ export async function renderStudio(root, projectId) {
   }
   const totalMs = () => Math.max(10000, ...clips.map((c) => (c.start_ms || 0) + span(c)));
   $('#play').onclick = () => (playing ? stop() : play());
+  // Type a time into the clock to move the playhead: "1:05", "1:02:30", "75" or "75.5" (seconds).
+  const parseTime = (t) => {
+    const parts = String(t).trim().replace(',', '.').split(':');
+    if (!parts.length || parts.length > 3 || parts.some((x) => x.trim() === '' || !/^\d+(\.\d+)?$/.test(x.trim()))) return null;
+    return Math.round(parts.reduce((acc, x) => acc * 60 + Number(x), 0) * 1000);
+  };
+  const timeEl = $('#time');
+  timeEl.onfocus = () => timeEl.select();
+  timeEl.onkeydown = (e) => {
+    e.stopPropagation(); // typing a space or digits must not play/pause
+    if (e.key === 'Enter') {
+      const ms = parseTime(timeEl.value);
+      if (ms === null) { toast('Type a time like 1:05, 1:02:30 or 75'); return; }
+      seek(Math.min(ms, totalMs())); timeEl.blur(); scrollToPlayhead();
+    } else if (e.key === 'Escape') { timeEl.blur(); tick(); }
+  };
+  timeEl.onblur = () => tick();
+  const scrollToPlayhead = () => { const x = (pos() / 1000) * pxPerSec; if (x < tl.scrollLeft || x > tl.scrollLeft + tl.clientWidth - 60) tl.scrollLeft = Math.max(0, x - 80); };
   const onKey = (e) => { if (e.code === 'Space' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) { e.preventDefault(); playing ? stop() : play(); } };
   document.addEventListener('keydown', onKey);
 
