@@ -14,7 +14,7 @@ export const DEFAULT_SPONSORS = [
 
 // How the golden-age radio tone is described to a voice designer.
 export const RADIO_TONE = 'The voice itself carries the sound of a 1930s–1940s network radio broadcast heard on a family radio set: warm, rich and close to a ribbon microphone, slightly narrow and mid-forward like an AM broadcast, with the crisp, clipped, confident delivery of the era.';
-export const ANNOUNCER_BRIEF = `An adult man of about 40: a golden-age American network radio announcer of the late 1930s and 1940s, like the announcers who opened "The War of the Worlds" (1938) and "The Day the Earth Stood Still" (1951). Deep, resonant, polished baritone with a Mid-Atlantic accent (the cultivated transatlantic broadcast accent of the era: crisp consonants, rounded vowels, no modern American drawl or vocal fry). Brisk, authoritative and warm, with showman's relish for the title and a smile in the sponsor messages. ${RADIO_TONE}`;
+export const ANNOUNCER_BRIEF = `An adult man of about 40: a golden-age American network radio announcer of the late 1930s and 1940s, like the announcers who opened "The War of the Worlds" (1938) and "The Day the Earth Stood Still" (1951). Deep, resonant, polished baritone with a Mid-Atlantic accent (the cultivated transatlantic broadcast accent of the era: crisp consonants, rounded vowels, no modern American drawl or vocal fry). Brisk, authoritative and warm, with showman's relish for the title and a smile in the sponsor messages.`;
 export const ANNOUNCER_ACCENT = '1930s–40s Mid-Atlantic radio announcer accent';
 
 export const isAnnouncer = (name) => String(name || '').toLowerCase() === ANNOUNCER.toLowerCase();

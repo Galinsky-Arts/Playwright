@@ -49,6 +49,7 @@ const soundPrice = (provider, seconds, kind) => {
   if (provider === 'google_lyria') return PRICES.google.lyriaPerGeneration;
   if (provider === 'elevenlabs_sfx') return (seconds || 4) * PRICES.elevenlabs.sfxPerSecond;
   if (provider === 'mureka_music') return PRICES.mureka.perInstrumental;
+  if (provider === 'mozart_music') return PRICES.mozart.perCall;
   if (provider === 'minimax_music') return PRICES.minimax.musicPerRequest;
   return (seconds || 10) * (kind === 'music' ? PRICES.fal.musicPerSecond : PRICES.fal.sfxPerSecond);
 };

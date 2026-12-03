@@ -89,8 +89,14 @@ async function produce(clip, project) {
       return ingest(out.buffer, out.ext, `projects/${project.id}/voice`, { speech: true });
     }
     if (method === 'coached_sts') throw Object.assign(new Error('This production is voiced from coached guide recordings: upload the guide recording for this line, then it is converted into the character\'s voice.'), { permanent: true });
-    const out = await gen.speak(voice, { text, direction: clip.direction, emotion: clip.emotion, pronMode: method, params: { ...params, nonverbal: p.nonverbal, pron: p.pron, accent_tag: ch?.performance?.accent_tag } });
-    return ingest(out.buffer, out.ext, `projects/${project.id}/voice`, { speech: true });
+    const line = { text, direction: clip.direction, emotion: clip.emotion, pronMode: method, params: { ...params, nonverbal: p.nonverbal, pron: p.pron, accent_tag: ch?.performance?.accent_tag } };
+    const out = await gen.speak(voice, line);
+    // What made this take, for the studio's "How this was made".
+    const { textSentTo, speechModel } = await import('../providers/voices.js');
+    const made = { at: new Date().toISOString(), track: 'voice', provider: voice.provider, model: out.model || speechModel(voice.provider), voice_id: voice.id, voice_name: voice.name,
+      line_voice: !!p.voice_override, direction: clip.direction || '', emotion: clip.emotion || '', speed: params.speed, pitch: params.pitch ?? null,
+      accent_tag: ch?.performance?.accent_tag || '', accent_method: method || '', sent_text: textSentTo(voice, line) };
+    return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/voice`, { speech: true })), made };
   }
   if (clip.track === 'sfx' || clip.track === 'music') {
     const a = soundArgs(clip, project);
@@ -98,7 +104,8 @@ async function produce(clip, project) {
     const provider = p.provider_override || (a.kind === 'sfx' ? s.sfxProvider : s.musicProvider) || 'commons';
     const out = await soundFor(a.kind, provider, a.kind === 'sfx' ? s.sfxFallback : s.musicFallback, { prompt: a.prompt, seconds: a.seconds, loop: a.loop }, project, clip);
     if (out.rewrittenPrompt) await log(project.id, `The sound generator's content filter refused "${clip.text.slice(0, 80)}"; made it from a reworded prompt: "${out.rewrittenPrompt.slice(0, 120)}"`, 'warn');
-    return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/${a.kind}`)), credit: out.credit, alternatives: out.alternatives, chosen: out.chosen };
+    const made = { at: new Date().toISOString(), track: a.kind, provider, prompt: a.prompt, seconds: a.seconds, loop: a.loop, rewritten_prompt: out.rewrittenPrompt || '', chosen: out.chosen || null };
+    return { ...(await ingest(out.buffer, out.ext, `projects/${project.id}/${a.kind}`)), credit: out.credit, alternatives: out.alternatives, chosen: out.chosen, made };
   }
   throw new Error(`unknown track ${clip.track}`);
 }
@@ -125,6 +132,7 @@ register('clip', async ({ clipId, stepKey, relayout }) => {
              params = CASE WHEN $5::jsonb IS NULL THEN params - 'credit' ELSE params || jsonb_build_object('credit', $5::jsonb) END WHERE id=$1`,
     [clipId, res.path, res.durationMs, JSON.stringify(takes), res.credit ? JSON.stringify(res.credit) : null]);
   // A library pick keeps its runners-up, so the studio can swap one in at once.
+  if (res.made) await q(`UPDATE clips SET params = params || jsonb_build_object('made', $2::jsonb) WHERE id=$1`, [clipId, JSON.stringify(res.made)]);
   if (res.alternatives) await q(`UPDATE clips SET params = params || jsonb_build_object('alternatives', $2::jsonb, 'chosen', $3::jsonb) WHERE id=$1`, [clipId, JSON.stringify(res.alternatives), JSON.stringify(res.chosen || null)]);
   if (relayout) await layout(clip.project_id);
   if (stepKey) await settleFanout(clip.project_id, stepKey);

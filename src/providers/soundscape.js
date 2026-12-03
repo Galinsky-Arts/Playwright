@@ -10,9 +10,8 @@ export const MUSIC_PROVIDERS = {
   fal_elevenlabs_music: { label: 'ElevenLabs Music (fal.ai)', needs: 'FAL_KEY', maxSec: 600 },
   fal_stable_audio: { label: 'Stable Audio 2.5 (fal.ai)', needs: 'FAL_KEY', maxSec: 190 },
   minimax_music: { label: 'MiniMax Music', needs: 'MINIMAX_API_KEY', maxSec: 240 },
-  // Mozart AI's API is in early access (keys emailed after applying at mozartai.com/api) and its
-  // reference isn't public, so it stays switched off until the call is written from that reference.
-  mozart_music: { label: 'Mozart AI (API early access: not connected yet)', needs: 'MOZART_API_KEY', maxSec: 300, awaiting: true },
+  // Mozart AI (Hans 2.0), through its REST API (api.mozartai.com/v1); see mozartMusic() below.
+  mozart_music: { label: 'Mozart AI (Hans 2.0)', needs: 'MOZART_API_KEY', maxSec: 300 },
 };
 export const SFX_PROVIDERS = {
   commons: { ...LIBRARY, maxSec: 120 },
@@ -25,7 +24,57 @@ export function musicAvailable(p) {
   if (config.fakeProviders || p === 'commons') return true;
   if (p === 'stability_audio') return !!process.env.STABILITY_API_KEY;
   if (p === 'mureka_music') return !!process.env.MUREKA_API_KEY;
+  if (p === 'mozart_music') return !!process.env.MOZART_API_KEY;
   return p.startsWith('fal_') ? !!config.falKey : p === 'minimax_music' ? !!config.minimaxKey : false;
+}
+
+// ---------------------------------------------------------------------------
+// Mozart AI (api.mozartai.com/v1, key in MOZART_API_KEY, sent as a bearer token).
+// One call to POST /v1/songs makes two songs (25 credits); we start an instrumental of the
+// cue, wait for the job with POST /v1/jobs/wait, download the first song as mp3 with
+// POST /v1/songs/{id}/download, and fit it to the cue's exact length with a fade.
+const MOZART = 'https://api.mozartai.com/v1';
+async function mozartCall(path, body, method = 'POST') {
+  const { randomUUID } = await import('node:crypto');
+  const res = await fetch(`${MOZART}${path}`, {
+    // Every POST carries a fresh idempotency key (Mozart requires one on calls that start a job).
+    method, headers: { Authorization: `Bearer ${process.env.MOZART_API_KEY}`, 'Content-Type': 'application/json', ...(method === 'POST' ? { 'Idempotency-Key': randomUUID() } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  let j = null; try { j = JSON.parse(text); } catch { /* not JSON */ }
+  if (!res.ok) {
+    const code = j?.error?.code || j?.code || '';
+    const e = new Error(`Mozart AI ${res.status}${code ? ` ${code}` : ''}: ${(j?.error?.message || j?.message || text).slice(0, 400)}`);
+    e.code = code;
+    if ([400, 401, 402, 403, 404, 422].includes(res.status) && !/RATE_LIMIT/.test(code)) e.permanent = true;
+    throw e;
+  }
+  return j;
+}
+async function mozartMusic(prompt, seconds) {
+  if (!process.env.MOZART_API_KEY) throw Object.assign(new Error('MOZART_API_KEY is not set'), { permanent: true });
+  const len = Math.max(5, Math.min(300, Math.round(seconds || 30)));
+  // Hans 2.0 picks its own length (its max_duration_seconds is null and it refuses
+  // duration_seconds), so the length goes in the prompt and the song is trimmed to fit.
+  const want = `Instrumental cue of about ${len} seconds, complete in itself. `;
+  const start = await mozartCall('/songs', { prompt: (want + String(prompt)).slice(0, 1000), instrumental: true });
+  const jobId = start?.job?.id;
+  if (!jobId) throw new Error('Mozart AI did not return a job');
+  let job = null;
+  for (let i = 0; i < 48; i++) { // up to about 20 minutes
+    const w = await mozartCall('/jobs/wait', { job_ids: [jobId], wait_seconds: 25, until: 'complete' });
+    job = w.jobs?.[0];
+    if (job?.status === 'succeeded') break;
+    if (job && ['failed', 'cancelled'].includes(job.status)) {
+      throw Object.assign(new Error(`Mozart AI job ${job.status}: ${job.error?.message || job.error?.code || 'no reason given'}`), { permanent: true });
+    }
+  }
+  if (job?.status !== 'succeeded' || !job.song_ids?.length) throw new Error('Mozart AI did not finish in 20 minutes');
+  const dl = await mozartCall(`/songs/${encodeURIComponent(job.song_ids[0])}/download`, { format: 'mp3' });
+  const raw = await fetchBuffer(dl.url, {}, 'Mozart AI download');
+  const { fit } = await import('./library.js');
+  return { buffer: await fit(raw, '.mp3', len), ext: 'mp3', credit: { title: 'Mozart AI (Hans 2.0)', source: 'Mozart AI', job: jobId } };
 }
 
 // Returns { buffer, ext }
@@ -59,7 +108,7 @@ export async function music(provider, { prompt, seconds }) {
     if (!j.data?.audio) throw new Error('MiniMax music returned no audio');
     return { buffer: Buffer.from(j.data.audio, 'hex'), ext: 'mp3' };
   }
-  if (provider === 'mozart_music') throw new Error('Mozart AI: its API is in early access and its reference is not public yet, so it is not connected. Apply at mozartai.com/api; it is wired up once the key and API reference arrive.');
+  if (provider === 'mozart_music') return mozartMusic(prompt, sec);
   throw new Error(`unknown music provider ${provider}`);
 }
 

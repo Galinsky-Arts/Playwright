@@ -30,6 +30,10 @@ export const isGpu = (p) => Object.hasOwn(GPU_ENGINES, p);
 const token = () => process.env.TTS_WORKER_TOKEN || '';
 export const workerEnabled = () => token().length >= 24;
 const CLAIM_MINUTES = Number(process.env.TTS_CLAIM_MINUTES || 15);
+// Workers older than this get no work (they would fail on what newer ones handle): 2 = loads
+// Dia's reference itself, checks each take by ear, prefers its loaded engine; 3 = gives Whisper
+// decoded audio (its file reader fails on Kaggle's PyAV).
+const MIN_PROTOCOL = 3;
 
 // A voice's provider_voice_id holds what the worker needs, as JSON:
 // { ref: <blob key of the reference recording>, text: <its words, if known> } or { name: <stock voice> }.
@@ -92,14 +96,21 @@ gpuWorker.post('/worker/claim', authed, wrap(async (req, res) => {
   const engines = [].concat(req.body?.engines || Object.keys(GPU_ENGINES)).filter(isGpu);
   const worker = String(req.body?.worker || 'worker').slice(0, 60);
   lastSeen = new Date(); lastWorker = worker;
+  // An out-of-date worker is refused outright: every version exits on a 401, which ends its
+  // notebook run and frees the GPU (Kaggle allows two GPU sessions and counts their hours).
+  if (!(Number(req.body?.protocol) >= MIN_PROTOCOL)) return res.status(401).json({ error: 'This worker is out of date and has stopped: restart it so it fetches the latest workers/tts_worker.py.' });
   await q(`UPDATE tts_jobs SET status='queued', worker=NULL, updated_at=now() WHERE status='claimed' AND claimed_at < now() - ($1 || ' minutes')::interval AND attempts < 3`, [String(CLAIM_MINUTES)]);
   const stale = await many(`UPDATE tts_jobs SET status='failed', error='The worker stopped three times on this line', updated_at=now() WHERE status='claimed' AND claimed_at < now() - ($1 || ' minutes')::interval RETURNING id`, [String(CLAIM_MINUTES)]);
   for (const s of stale) await failed(s.id, 'The worker stopped three times on this line');
-  // Studio requests (no step) and auditions come before a production's bulk lines.
+  // Studio requests (no step) and auditions come before a production's bulk lines. Within each,
+  // lines for the engine the worker already has loaded (`prefer`) come first, so a worker with
+  // room for one model at a time does not reload a model for every line when productions using
+  // different engines are queued together.
+  const prefer = isGpu(req.body?.prefer) ? req.body.prefer : '';
   const j = await one(`UPDATE tts_jobs SET status='claimed', worker=$2, claimed_at=now(), attempts=attempts+1, updated_at=now()
                        WHERE id = (SELECT id FROM tts_jobs WHERE status='queued' AND engine = ANY($1)
-                                   ORDER BY (kind='audition') DESC, (step_key IS NULL) DESC, created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-                       RETURNING id, engine, kind, voice, line`, [engines, worker]);
+                                   ORDER BY (kind='audition') DESC, (step_key IS NULL) DESC, (engine=$3) DESC, created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                       RETURNING id, engine, kind, voice, line`, [engines, worker, prefer]);
   if (!j) return res.json({ job: null });
   // The reference recording is fetched through the worker API (the media route needs the site password).
   if (j.voice.ref) j.voice.ref_url = `/worker/reference?key=${encodeURIComponent(j.voice.ref)}`;
@@ -128,7 +139,10 @@ gpuWorker.post('/worker/jobs/:id/result', authed, upload.single('audio'), wrap(a
   if (!clip) { await q(`UPDATE tts_jobs SET status='done', error='clip deleted', updated_at=now() WHERE id=$1`, [j.id]); return res.json({ ok: true }); }
   const r = await ingest(req.file.buffer, ext, `projects/${clip.project_id}/voice`, { speech: true });
   const takes = clip.audio_path ? [...(clip.takes || []), { audio_path: clip.audio_path, duration_ms: clip.duration_ms, at: new Date() }].slice(-5) : clip.takes;
-  await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now() WHERE id=$1`, [clip.id, r.path, r.durationMs, JSON.stringify(takes)]);
+  const v = j.voice_id ? await one('SELECT id, name, provider FROM voices WHERE id=$1', [j.voice_id]) : null;
+  const made = { at: new Date().toISOString(), track: 'voice', provider: j.engine, model: j.engine, voice_id: v?.id || null, voice_name: v?.name || '', worker: j.worker, attempts: j.attempts,
+    reference: j.voice?.ref || '', reference_from: j.voice?.from || '', stock_voice: j.voice?.name || '', direction: j.line?.direction || '', emotion: j.line?.emotion || '', speed: j.line?.speed ?? 1, sent_text: j.line?.text || '' };
+  await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now(), params = params || jsonb_build_object('made', $5::jsonb) WHERE id=$1`, [clip.id, r.path, r.durationMs, JSON.stringify(takes), JSON.stringify(made)]);
   await q(`UPDATE tts_jobs SET status='done', result_path=$2, updated_at=now() WHERE id=$1`, [j.id, r.path]);
   const { layout } = await import('./pipeline/layout.js');
   const { settleFanout } = await import('./pipeline/runner.js');
@@ -139,8 +153,9 @@ gpuWorker.post('/worker/jobs/:id/result', authed, upload.single('audio'), wrap(a
 
 gpuWorker.post('/worker/jobs/:id/fail', authed, wrap(async (req, res) => {
   const msg = String(req.body?.error || 'the worker could not speak this line').slice(0, 1000);
+  // A line is tried up to three times (by any worker) before its clip fails.
   const j = await one(`UPDATE tts_jobs SET status=CASE WHEN attempts < 3 AND $3 THEN 'queued' ELSE 'failed' END, error=$2, updated_at=now()
-                       WHERE id=$1 AND status='claimed' RETURNING id, status`, [Number(req.params.id), msg, !!req.body?.retry]);
+                       WHERE id=$1 AND status='claimed' RETURNING id, status`, [Number(req.params.id), msg, req.body?.retry !== false]);
   if (j?.status === 'failed') await failed(j.id, msg);
   res.json({ ok: true });
 }));
