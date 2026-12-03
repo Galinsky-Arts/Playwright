@@ -46,6 +46,8 @@ export function defaultSettings(kind) {
   const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'chatterbox', 'free_pool', 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
   return {
     voiceProvider,
+    // Blended casting: the engine for a character no blend can be made for (Fish Audio Drama 3).
+    blendFallback: process.env.BLEND_FALLBACK_PROVIDER || 'fish',
     // Music and effects come from the public-domain library by default (no cost). The
     // generators stay available on the production form, and as the fallback below.
     // Mozart AI once its key is set; otherwise the public-domain library.
@@ -427,7 +429,8 @@ Their voice and accent: ${prof.voice_brief || ''}
   try {
     await progress(`Designing the voice for ${name}`);
     const d = await designWithFallbacks(s.voiceProvider, { name, work, brief, prof, isNarrator, previewText: ref.passage, log });
-    return saveVoice({ project, ch, name, work, brief, prof, d, provider: s.voiceProvider });
+    // A blended cast can fall back to another engine for a character (d.provider says which).
+    return saveVoice({ project, ch, name, work, brief, prof, d, provider: d.provider || s.voiceProvider });
   } catch (e) {
     await log(`Could not get a voice for ${name}: ${e.message}`, 'warn');
     throw e;

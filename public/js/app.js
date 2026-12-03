@@ -98,6 +98,7 @@ function stepOptions(k, kind, m, d) {
     { key: 'coached_sts', label: 'Coached guide recordings + speech-to-speech (you upload a guide per line)' }], d.accentMethod || 'auto')}
     <label class="inline"><input type="checkbox" id="dialectReview"> Pause for a linguist's review of the specification</label>`);
   if (k === 'cast') return wrap(`<label class="inline">Voice generator</label>${sel('voiceProvider', m.voiceProviders, d.voiceProvider)}
+    <label class="inline" title="Used for a character when no blend can be made (too few fitting library voices left)">If a blend can't be made</label><select id="blendFallback" style="width:auto">${[['fish', 'Fish Audio Drama 3 — default'], ['chatterbox', 'Chatterbox'], ['dia', 'Dia'], ['orpheus', 'Orpheus']].map(([k2, l]) => `<option value="${k2}" ${k2 === (d.blendFallback || 'fish') ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <label class="inline">Old-time radio sound in the voice</label><select id="radioVoice" style="width:auto"><option value="none" selected>None: clean voices — default</option><option value="announcer">Announcer only</option><option value="all">Every character</option></select>
     <label class="inline"><input type="checkbox" id="reuse" checked> Reuse voices already in the character bank</label>`);
   if (k === 'voicecheck') return wrap('<span class="tiny muted">Listener: Google Gemini (hears each voice sample)</span>');
@@ -221,7 +222,7 @@ async function renderHome() {
       const v = (id) => app.querySelector(`#${id}`);
       const email = v('email').value.trim(); localStorage.setItem('pw.email', email);
       const settings = {
-        voiceProvider: v('voiceProvider').value, intensity: v('intensity').value, llmProvider: v('llmProvider')?.value || d.llmProvider || 'anthropic',
+        voiceProvider: v('voiceProvider').value, blendFallback: v('blendFallback')?.value || 'fish', intensity: v('intensity').value, llmProvider: v('llmProvider')?.value || d.llmProvider || 'anthropic',
         musicProvider: v('musicProvider')?.value || d.musicProvider, musicFallback: v('musicFallback') ? v('musicFallback').value : (d.musicFallback || ''),
         music: v('music') ? v('music').checked : d.music, musicFromBrief: false,
         reuseBankVoices: v('reuse').checked, email,

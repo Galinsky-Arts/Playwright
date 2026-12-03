@@ -63,7 +63,24 @@ export async function designVoice(provider, args) {
   // built-in voices only.
   const gpu = await import('../gpuvoices.js');
   if (gpu.isGpu(provider)) {
-    if (provider === 'blended') return blendedVoice(gpu, args);
+    if (provider === 'blended') {
+      // When no blend can be made for this character (too few fitting voices left, or no blend
+      // gets every source to 50% or below), the production's fallback engine designs the voice
+      // instead (settings.blendFallback: 'fish' (Fish Audio Drama 3, the default), 'chatterbox',
+      // 'dia' or 'orpheus'). Casting never stops for it.
+      try { return await blendedVoice(gpu, args); } catch (e) {
+        chatgpt.passWaiting(e);
+        const { current } = await import('../costs.js');
+        const { one, log } = await import('../db.js');
+        const pid = current().projectId;
+        const set = pid ? (await one(`SELECT settings->>'blendFallback' AS fb FROM projects WHERE id=$1`, [pid]))?.fb : null;
+        const fb = [set, process.env.BLEND_FALLBACK_PROVIDER, 'fish', 'chatterbox', 'minimax'].filter(Boolean).find((p) => p !== 'blended' && voices.available(p));
+        if (!fb) throw e;
+        if (pid) await log(pid, `${String(args.name || 'A character').split(' (')[0]}: no blended voice (${e.message.slice(0, 220)}). Voiced with ${voices.VOICE_PROVIDERS[fb]?.label || fb} instead.`, 'warn');
+        const d = await designVoice(fb, args);
+        return { ...d, provider: fb, fellBackFrom: 'blended', fallbackReason: e.message.slice(0, 500) };
+      }
+    }
     if (provider === 'orpheus') {
       // Eight built-in voices: each character gets the one of its sex least used in this production.
       const { current } = await import('../costs.js');
