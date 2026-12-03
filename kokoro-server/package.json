@@ -1,0 +1,9 @@
+{
+  "name": "playwright-kokoro-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "kokoro-js": "1.2.1" }
+}

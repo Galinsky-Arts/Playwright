@@ -605,7 +605,13 @@ async function renderCosts() {
     ${c.fishBalance != null ? `<p>Fish Audio API balance: <b>${usd(c.fishBalance)}</b></p>` : ''}
     <div class="grid2"><div><h3>By production</h3><table class="small" style="width:100%">${c.projects.map((p) => `<tr><td><a href="#/project/${p.id}">${esc(p.title)}</a></td><td class="muted">${p.budget ? `budget ${usd(Number(p.budget))}` : ''}</td><td style="text-align:right">${usd(p.usd)}</td></tr>`).join('')}
       ${c.unassigned ? `<tr><td class="muted">Voice library and other</td><td></td><td style="text-align:right">${usd(c.unassigned)}</td></tr>` : ''}</table></div>
-    <div><h3>By provider</h3><table class="small" style="width:100%">${c.byProvider.map((r) => `<tr><td>${esc(PROVIDER_NAMES[r.provider] || r.provider)}</td><td class="muted">${r.calls} calls</td><td style="text-align:right">${usd(r.usd)}</td></tr>`).join('')}</table></div></div></div>`;
+    <div><h3>By provider</h3><table class="small" style="width:100%">${c.byProvider.map((r) => `<tr><td>${esc(PROVIDER_NAMES[r.provider] || r.provider)}</td><td class="muted">${r.calls} calls</td><td style="text-align:right">${usd(r.usd)}</td></tr>`).join('')}</table></div></div></div>
+    <div class="card"><h2>Free voice allowances</h2>
+      <p class="small muted">Characters spoken with each free provider in its current allowance period (calendar month, or ever for one-time credits). Each is used only up to 90% of its allowance, so a free tier is never overrun. Providers without a key are skipped.</p>
+      <table class="small" style="width:100%"><tr class="muted"><td>Provider</td><td>Key</td><td style="text-align:right">Used</td><td style="text-align:right">Allowance</td><td style="text-align:right">Left</td></tr>
+      ${(await api('/free-tier')).map((f) => `<tr><td>${esc(f.label)}${f.verified ? '' : ' <span class="tiny muted">(not yet tested live)</span>'}</td><td class="muted">${f.hasKey ? 'set' : `needs ${esc(f.key)}`}</td>
+        <td style="text-align:right">${f.used.toLocaleString()}</td><td style="text-align:right">${f.limit == null ? 'unlimited' : `${f.limit.toLocaleString()} ${{ month: 'a month', day: 'a day', day_pt: 'a day', once: 'once' }[f.period] || ''}`}</td>
+        <td style="text-align:right">${f.exhaustedUntil ? `used up${f.period === 'once' ? '' : ` until ${new Date(f.exhaustedUntil).toLocaleString()}`}` : !f.hasKey ? '—' : f.remaining == null ? 'unlimited' : f.remaining.toLocaleString()}</td></tr>`).join('')}</table></div>`;
 }
 
 // ------------------------------------------------------------------ ChatGPT run log
