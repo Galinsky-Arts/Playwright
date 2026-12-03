@@ -49,6 +49,7 @@ export async function openClipMenu({ clipId, x, y, projectId, onChange }) {
   const done = async (msg) => { if (msg) toast(msg); closeClipMenu(); await onChange?.(clipId); };
   if (d.clip.track === 'voice') voiceMenu(el, d, { projectId, done });
   else soundMenu(el, d, { done });
+  el.querySelector('#cm_made').onclick = (e) => { e.preventDefault(); const r = el.getBoundingClientRect(); openMade({ clipId, x: r.left, y: r.top }); };
   place();
 }
 
@@ -64,7 +65,7 @@ function voiceMenu(el, d, { projectId, done }) {
       ${line ? '' : `<button class="sm" data-useline="${v.id}" title="This line only">This line</button>${d.sceneLines > 1 ? `<button class="sm" data-usescene="${v.id}" title="${esc(name)}'s ${d.sceneLines} lines in this scene">This scene</button>` : ''}`}</div>`;
   el.innerHTML = `<button class="sm x" id="cm_x">✕</button>
     <h3>${esc(name)}</h3>
-    <div class="tiny muted">Spoken line · voice: ${esc(d.voice?.name || 'none')} (${esc(d.voice?.provider || '')}) · ${d.lines} lines in this production</div>
+    <div class="tiny muted">Spoken line · voice: ${esc(d.voice?.name || 'none')} (${esc(d.voice?.provider || '')}) · ${d.lines} lines in this production · <a href="#" id="cm_made">How this was made</a></div>
     ${d.lineVoice ? `<div class="small" style="margin-top:6px">This line has its own voice: <b>${esc(d.lineVoice.name)}</b> <button class="sm" id="cm_clearline">Back to ${esc(name)}'s voice</button></div>` : ''}
     ${vc && vc.matches === false ? `<div class="small" style="margin-top:6px;color:var(--gold2)">Voice check heard: ${esc(vc.perceived_sex || '')}, about ${esc(vc.perceived_age_years ?? '?')}${vc.sounds_like_child ? ', a child' : ''}. ${esc((vc.problems || []).join('; '))}</div>` : ''}
     <div class="small" style="margin:10px 0 4px">Re-record in the same voice:</div>
@@ -173,7 +174,7 @@ function soundMenu(el, d, { done }) {
   const lists = { alt: d.alternatives || [], search: [] };
   el.innerHTML = `<button class="sm x" id="cm_x">✕</button>
     <h3>${isMusic ? 'Music' : 'Sound'}: ${esc(c.text.slice(0, 60))}${c.text.length > 60 ? '…' : ''}</h3>
-    <div class="tiny muted">${esc(what)} · ${Math.round(d.seconds)} s · source: ${esc(d.source === 'commons' ? 'public-domain library' : (d.generators.find((g) => g.key === d.source)?.label || d.source))}</div>
+    <div class="tiny muted">${esc(what)} · ${Math.round(d.seconds)} s · source: ${esc(d.source === 'commons' ? 'public-domain library' : (d.generators.find((g) => g.key === d.source)?.label || d.source))} · <a href="#" id="cm_made">How this was made</a></div>
     ${d.credit ? `<div class="small" style="margin-top:6px">Now: <b>${esc(d.credit.title || '')}</b> <span class="muted">${esc(d.credit.source || '')} · ${esc(d.credit.license || '')}</span>${d.credit.url ? ` <a href="${esc(d.credit.url)}" target="_blank" rel="noopener">page</a>` : ''}</div>` : ''}
     ${d.sameCues > 1 ? `<div class="small" style="margin-top:8px">Apply changes to: <select id="cm_scope" style="width:auto;display:inline-block;padding:4px 8px"><option value="line">just this cue</option><option value="same">all ${d.sameCues} cues with this description</option></select></div>` : ''}
     <div class="row" style="margin:10px 0">
@@ -230,4 +231,58 @@ function soundMenu(el, d, { done }) {
     if (b.dataset.use) return act(b, async () => { await api(`/clips/${c.id}/use-recording`, { body: { candidate: get(b.dataset.use), scope: scope() } }); await done('Swapped in; the previous recording is kept under earlier versions'); });
     if (b.dataset.take) return act(b, async () => { await api(`/clips/${c.id}/takes/${b.dataset.take}/restore`, { body: {} }); await done('Earlier version restored'); });
   });
+}
+
+// ------------------------------------------------------------------ how this was made
+const row = (k, v) => (v === undefined || v === null || v === '' ? '' : `<tr><td class="muted" style="vertical-align:top;padding:3px 10px 3px 0;white-space:nowrap">${esc(k)}</td><td style="padding:3px 0">${v}</td></tr>`);
+const txt = (v) => esc(String(v ?? ''));
+const long = (v) => (v ? `<div style="white-space:pre-wrap;max-height:180px;overflow:auto">${txt(v)}</div>` : '');
+export async function openMade({ clipId, x, y }) {
+  style(); closeClipMenu();
+  const back = document.createElement('div'); back.className = 'cm-back'; back.onclick = closeClipMenu;
+  const el = document.createElement('div'); el.className = 'cm'; el.style.width = '560px'; el.innerHTML = '<p class="muted small">Loading…</p>';
+  document.body.append(back, el);
+  const place = () => { const r = el.getBoundingClientRect(); el.style.left = `${Math.max(12, Math.min(x, innerWidth - r.width - 12))}px`; el.style.top = `${Math.max(12, Math.min(y, innerHeight - r.height - 12))}px`; };
+  place(); new ResizeObserver(place).observe(el);
+  const onKey = (e) => { if (e.key === 'Escape') { closeClipMenu(); document.removeEventListener('keydown', onKey); } };
+  document.addEventListener('keydown', onKey);
+  let d; try { d = await api(`/clips/${clipId}/made`); } catch (e) { el.innerHTML = `<div class="error">${esc(e.message)}</div>`; return; }
+  const m = d.made || {}; const v = d.voice || {}; const spec = v.spec || {}; const a = d.accent || {}; const ch = d.character || {}; const j = d.job; const pr = d.production || {};
+  const when = (t) => (t ? new Date(t).toLocaleString() : '');
+  el.innerHTML = `<button class="sm x" id="mk_x">✕</button><h3>How this was made</h3>
+    <div class="tiny muted">${d.clip.track === 'voice' ? `Spoken line · ${txt(ch.name)}` : d.clip.track === 'music' ? 'Music cue' : 'Sound effect'} · ${txt(d.clip.status)}${d.clip.takes ? ` · ${d.clip.takes} earlier take(s)` : ''}</div>
+    ${d.made ? '' : `<p class="small" style="color:var(--gold2)">This clip was made before the app recorded how each clip is made, so this shows the voice its character has now; it may not be the one that recorded it.</p>`}
+    ${d.clip.error ? `<div class="error small">${txt(d.clip.error)}</div>` : ''}
+    <table class="small" style="width:100%;border-collapse:collapse">
+    ${d.clip.track === 'voice' ? `
+      ${row('Made', txt(when(m.at)))}
+      ${row('Engine', txt(m.provider || v.provider) + (m.model && m.model !== (m.provider || v.provider) ? ` · model ${txt(m.model)}` : ''))}
+      ${row('Voice', `${txt(m.voice_name || v.name)}${v.origin ? ` <span class="muted">(${txt(v.origin)}${v.created_at ? `, ${when(v.created_at)}` : ''})</span>` : ''}${v.sample_path ? ` <button class="sm" id="mk_sample">▶ sample</button>` : ''}${m.line_voice ? ' <span class="pill">this line only</span>' : ''}`)}
+      ${row('Reference recording', spec.ref ? `${txt(spec.ref)}${spec.from ? ` <span class="muted">(designed with ${txt(spec.from)})</span>` : ''} <button class="sm" id="mk_ref">▶</button>` : '')}
+      ${row('Built-in voice', txt(spec.name || m.stock_voice))}
+      ${row('Worker', m.worker ? `${txt(m.worker)}${m.attempts ? `, attempt ${m.attempts}` : ''}` : '')}
+      ${row('Text sent', long(m.sent_text))}
+      ${row('Direction', txt(m.direction ?? d.clip.direction))}
+      ${row('Emotion', txt(m.emotion ?? d.clip.emotion))}
+      ${row('Speed', txt(m.speed))}
+      ${row('Accent tag', txt(m.accent_tag || ch.accent_tag))}
+      ${row('Accent method', txt(m.accent_method || pr.realization?.method || pr.accentMethod))}
+      ${row('Who (research)', txt(a.identity))}
+      ${row('Accent (research)', long(a.description))}
+      ${row('Voice description sent to the designer', long(v.description))}
+      ${row('Character voice brief now', v.description === ch.voice_brief ? '' : long(ch.voice_brief))}
+      ${row('Voice check', ch.voice_check ? `${ch.voice_check.matches ? '✓ fits' : '✗ did not fit'}: heard ${txt(ch.voice_check.perceived_sex)}, about ${txt(ch.voice_check.perceived_age_years)}${ch.voice_check.accent_heard ? `, ${txt(ch.voice_check.accent_heard)}` : ''}${ch.voice_check.accent_region_heard ? ` (${txt(ch.voice_check.accent_region_heard)})` : ''}${(ch.voice_check.problems || []).length ? `. ${txt(ch.voice_check.problems.join('; '))}` : ''}` : '<span class="muted">not checked</span>')}`
+    : `
+      ${row('Made', txt(when(m.at)))}
+      ${row('Source', txt(m.provider || d.sound?.source) + (m.chosen_in_studio ? ' <span class="pill">chosen in the studio</span>' : ''))}
+      ${row('Recording', d.sound?.credit ? `<b>${txt(d.sound.credit.title)}</b> ${txt(d.sound.credit.artist || '')}<br><span class="muted">${txt(d.sound.credit.source)} · ${txt(d.sound.credit.license)}</span>${d.sound.credit.url ? ` · <a href="${txt(d.sound.credit.url)}" target="_blank" rel="noopener">page</a>` : ''}` : '')}
+      ${row('Prompt', long(m.prompt || d.clip.text))}
+      ${row('Reworded prompt', long(m.rewritten_prompt))}
+      ${row('Length', m.seconds ? `${txt(m.seconds)} s${m.loop ? ', looped' : ''}` : '')}`}
+      ${row('GPU worker job', j ? `#${j.id} ${txt(j.engine)} · ${txt(j.status)}${j.worker ? ` by ${txt(j.worker)}` : ''} · ${j.attempts} attempt(s)${j.error ? `<br><span class="muted">${txt(j.error)}</span>` : ''}` : '')}
+      ${row('Production settings', `voices: ${txt(pr.voiceProvider)} · accent: ${txt(pr.realization?.label || pr.accentMethod)} · acting: ${txt(pr.intensity)} · radio sound: ${txt(pr.radioVoice || 'none')} · writing: ${txt(pr.llmProvider)}`)}
+    </table>`;
+  el.querySelector('#mk_x').onclick = closeClipMenu;
+  if (el.querySelector('#mk_sample')) el.querySelector('#mk_sample').onclick = () => play(media(v.sample_path));
+  if (el.querySelector('#mk_ref')) el.querySelector('#mk_ref').onclick = () => play(media(spec.ref));
 }

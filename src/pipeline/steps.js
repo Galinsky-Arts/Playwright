@@ -3,6 +3,8 @@ import { q, one, many } from '../db.js';
 import { config } from '../config.js';
 import * as gen from '../providers/gen.js';
 import { available as voiceAvailable } from '../providers/voices.js';
+import { isFree } from '../providers/freevoices.js';
+import * as tier from '../freetier.js';
 import { searchAll, fetchText, chunk, fetchResearchSource, parseSourceList } from '../sources.js';
 import { enqueueClips } from './clips.js';
 import { layout } from './layout.js';
@@ -18,7 +20,7 @@ export const STEP_DEFS = {
   write: { label: 'Write it', help: 'Writes the new play or book by following the chosen playwright\'s method from the Method Archive: its planning stages in order, an outline, each scene or chapter drafted, then revised against the method\'s checklist. A moral from the Moral Bank is drawn on only if one genuinely fits the work.' },
   source: { label: 'Find the text', help: 'Searches Project Gutenberg, Wikisource and the Internet Archive and downloads the best edition. You can paste or upload your own text.' },
   research: { label: 'Research', help: 'Researches the work, its period, its characters, how each should sound, and period-correct music and sound.' },
-  dialect: { label: 'Speech & dialect', help: 'Research sub-step, before casting: identifies the real person behind each character (birthplace, schooling, age, time in England, class), writes a pronunciation specification argued from period evidence (the play\'s own rhymes, period grammarians, misspellings, pronouncing dictionaries, dialect atlases), annotates every affected word in IPA, and decides how the accent is voiced: coached guide recordings converted by speech-to-speech, phoneme-tagged speech, or, when no engine can follow the specification, the closest British accent, identical for everyone in a speech tier.' },
+  dialect: { label: 'Speech & dialect', help: 'Research sub-step, before casting: identifies the real person behind each character (birthplace, schooling, age, time in England, class), writes a pronunciation specification argued from period evidence (the play\'s own rhymes, period grammarians, misspellings, pronouncing dictionaries, dialect atlases), annotates every affected word in IPA, and decides how the accent is voiced: coached guide recordings converted by speech-to-speech, phoneme-tagged speech, or, when no engine can follow the specification, the closest living accent of the same community and region, described to the engine and identical for everyone in a speech tier.' },
   adapt: { label: 'Adapt the script', help: 'Turns the text into a performance script with lines, delivery notes, sound effects and music cues, and applies your edits.' },
   cast: { label: 'Cast the voices', help: 'Reuses voices from your character bank, or designs a new voice for each character and saves it to the bank.' },
   voicecheck: { label: 'Check the voices', help: 'Listens to every voice just cast and compares it with who the character really is: sex, age, accent and temperament (so a bold young soldier never comes out as a child). A wrong voice is redesigned with the correction stated; one still wrong after two redesigns is flagged for you.' },
@@ -39,8 +41,9 @@ export const stepsFor = (kind, mode = 'adapt') => {
 };
 
 export function defaultSettings(kind) {
-  // Chatterbox on your GPU worker is the default once the worker is enabled (TTS_WORKER_TOKEN).
-  const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'chatterbox', 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
+  // Chatterbox on your GPU worker is the default once the worker is enabled (TTS_WORKER_TOKEN);
+  // then the free voice pool when any free provider has a key. DEFAULT_VOICE_PROVIDER overrides.
+  const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'chatterbox', 'free_pool', 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
   return {
     voiceProvider,
     // Music and effects come from the public-domain library by default (no cost). The
@@ -59,16 +62,17 @@ export function defaultSettings(kind) {
     email: config.defaultEmail,
     lineGapMs: kind === 'audiobook' ? 600 : 350,
     // How the period accent is voiced (see src/pipeline/dialect.js): auto picks the most
-    // accurate method the voice engine supports, else the closest British accent.
+    // accurate method the voice engine supports, else the closest living accent of the same community, described.
     accentMethod: 'auto',
     // Who does the writing and research: 'anthropic' (paid per call, runs straight through)
     // or 'chatgpt' (your ChatGPT Business agent, through the MCP endpoint; see src/mcp.js).
     llmProvider: process.env.DEFAULT_LLM_PROVIDER === 'chatgpt' ? 'chatgpt' : 'anthropic',
     // No post-processing: clips are mixed exactly as generated (each studio row panned).
-    // The golden-age radio sound is designed into the voices instead: the announcer by
-    // default ('announcer'), or every character ('all'), or none ('none').
+    // Voices are clean by default ('none'); an old-time radio sound can be designed into
+    // the announcer's voice ('announcer') or every voice ('all'), but it sounds like a poor
+    // recording, so it is off unless asked for.
     postProcessing: false,
-    radioVoice: 'announcer',
+    radioVoice: 'none',
     // The broadcast frame: the announcer opens and closes with the company and sponsors.
     company: DEFAULT_COMPANY,
     sponsors: DEFAULT_SPONSORS,
@@ -327,11 +331,13 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
   // play reuses the first one's cast); only characters without a voice are designed.
   const existing = new Map();
   for (const x of speakers) {
-    const ch = await one(`SELECT c.*, v.description AS voice_description FROM characters c LEFT JOIN voices v ON v.id=c.voice_id
+    const ch = await one(`SELECT c.*, v.description AS voice_description, v.provider AS voice_provider FROM characters c LEFT JOIN voices v ON v.id=c.voice_id
                           WHERE lower(c.work)=lower($1) AND lower(c.name)=lower($2)`, [work, x.name || 'Narrator']);
     if (ch) existing.set(String(x.name || 'Narrator').toLowerCase(), ch);
   }
-  const needVoice = speakers.filter((x) => !existing.get(String(x.name || 'Narrator').toLowerCase())?.voice_id || s.recastVoices === true);
+  // With free voices, a banked voice from a paid provider is not reused (it would cost money).
+  const keepsVoice = (c) => !!c?.voice_id && s.recastVoices !== true && (s.voiceProvider !== 'free_pool' || isFree(c.voice_provider));
+  const needVoice = speakers.filter((x) => !keepsVoice(existing.get(String(x.name || 'Narrator').toLowerCase())));
   // Cast the new voices together, against the voices already cast, so every voice is
   // unmistakably different. Accents are NOT a way of telling characters apart: each
   // character's accent comes from the Speech & dialect specification (one accent per
@@ -343,9 +349,9 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     const plan = await gen.structured({
       system: 'You are the casting director of a radio drama company. A listener has only the voice to tell characters apart, so every voice must be unmistakably different from every other by its VOICE: sex where the text allows it, age, pitch register (bass, baritone, tenor, alto, soprano), timbre (gravelly, reedy, velvety, nasal, breathy, bright), weight and pace. Never use accent to tell characters apart: the accent of each character is fixed by the production\'s dialect specification and is given to you; do not change or embellish it. Never describe a rhythm, metre, cadence or pitch pattern (no "measured", "lilting", "sing-song", "rising and falling"): the speech melody must follow the sense of the words like a fine stage actor\'s.',
       prompt: `Work: "${work}". Period and place: ${research.period || ''}.\n` +
-        `Characters who need a voice now (each with the accent the specification fixes):\n${planned.map((x) => { const pr = profiles.get(String(x.name || '').toLowerCase()) || {}; const a = accentFor(dialect, x.name); return `- ${x.name} (${x.n} speeches): ${[pr.description, a?.person?.real_person && `really ${a.person.real_person}, age ${a.person.age_at_date}`, (a?.sex && a.sex !== 'unknown' ? a.sex : pr.gender), pr.age, pr.dramatic_voice && `temperament: ${pr.dramatic_voice}`].filter(Boolean).join('; ')}. ACCENT (fixed): ${a?.description || research.era_accent || 'as the period requires'}`; }).join('\n')}\n` +
+        `Characters who need a voice now (each with who they are and the accent the specification fixes):\n${planned.map((x) => { const pr = profiles.get(String(x.name || '').toLowerCase()) || {}; const a = accentFor(dialect, x.name); const who = a?.identity || (pr.identity && !/not established/i.test(pr.identity) ? pr.identity : ''); return `- ${x.name} (${x.n} speeches): ${[who && `WHO: ${who}`, pr.description, a?.person?.real_person && `really ${a.person.real_person}, age ${a.person.age_at_date}`, (a?.sex && a.sex !== 'unknown' ? a.sex : pr.gender), pr.age, pr.dramatic_voice && `temperament: ${pr.dramatic_voice}`].filter(Boolean).join('; ')}. ACCENT (fixed): ${a?.description || research.era_accent || 'as the period requires'}`; }).join('\n')}\n` +
         `${existing.size ? `Voices already cast in this play (stay clearly different from these):\n${[...existing.values()].filter((c) => c.voice_id).map((c) => `- ${c.name}: ${(c.voice_brief || c.voice_description || '').slice(0, 300)}`).join('\n')}\n` : ''}` +
-        `For each character who needs a voice give voice_brief: 3–4 sentences for a voice designer, beginning "An adult man of about N" / "An adult woman of about N" (or "A boy of about N" only if the character truly is a child), with the age in years. Never use "young", "youthful" or "boyish" alone: a voice designer hears a child; write "a man of about 24, full adult voice". Then register, timbre, weight, pace, and how the voice carries emotion (it must be able to act: anger, contempt, fear, grief, triumph). Do not mention accent or rhythm in it.`,
+        `For each character who needs a voice give voice_brief: 3–4 sentences for a voice designer, beginning with who they are, their sex and their age in years, e.g. "An African American woman of about 70 from rural Alabama", "A white Southern man of about 46", "An adult man of about 50" (or "A boy of about N" only if the character truly is a child). State the racial or ethnic identity and community whenever WHO gives it: a voice designer that is not told defaults to a voice that is wrong for the character. Leave it out only where WHO is not given. Never use "young", "youthful" or "boyish" alone: a voice designer hears a child; write "a man of about 24, full adult voice". Then register, timbre, weight, pace, and how the voice carries emotion (it must be able to act: anger, contempt, fear, grief, triumph). Do not mention accent or rhythm in it.`,
       schema: { type: 'object', properties: { voices: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, voice_brief: { type: 'string' } }, required: ['name', 'voice_brief'] } } }, required: ['voices'] },
       operation: 'cast_plan', maxTokens: 32000,
       fake: () => ({ voices: planned.map((x, k) => ({ name: x.name, voice_brief: `Test voice ${k}` })) }),
@@ -353,10 +359,13 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     for (const v of plan.voices || []) {
       const key = String(v.name).toLowerCase();
       const a = accentFor(dialect, v.name);
-      profiles.set(key, { ...(profiles.get(key) || { name: v.name }), voice_brief: `${v.voice_brief}\nAccent: ${a?.description || research.era_accent || ''}`, accent_tag: a?.tag || '' });
+      const prev = profiles.get(key) || { name: v.name };
+      profiles.set(key, { ...prev, identity: a?.identity || prev.identity || '', voice_brief: `${v.voice_brief}\nAccent: ${a?.description || research.era_accent || ''}`, accent_tag: a?.tag || '' });
     }
   }
   let reused = 0, designed = 0;
+  // Free voices: what this casting has promised each provider, and voices already taken.
+  const pool = s.voiceProvider === 'free_pool' ? { planned: {}, usedVoices: await tier.voicesInUse(project.id) } : null;
   for (let i = 0; i < speakers.length; i++) {
     const name = speakers[i].name || 'Narrator';
     await progress(i / speakers.length, `Casting ${name}`);
@@ -373,12 +382,12 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     await q(`UPDATE clips SET character_id=$3 WHERE project_id=$1 AND params->>'character_name' = $2`, [project.id, speakers[i].name, ch.id]);
     // A character in the bank keeps its voice: one voice per character, never a new one
     // each time (unless this production asks to recast with settings.recastVoices).
-    if (ch.voice_id && s.recastVoices !== true) { reused++; continue; }
+    if (keepsVoice({ ...ch, voice_provider: existing.get(name.toLowerCase())?.voice_provider ?? (await one('SELECT provider FROM voices WHERE id=$1', [ch.voice_id]))?.provider })) { reused++; continue; }
     const newBrief = prof.voice_brief || (isNarrator ? research.narrator_brief : '') || ch.voice_brief || '';
     await q(`UPDATE characters SET voice_brief=$2, description=COALESCE(NULLIF($3, ''), description),
                performance = COALESCE(performance, '{}'::jsonb) || jsonb_build_object('accent_tag', $4::text), updated_at=now() WHERE id=$1`,
       [ch.id, newBrief, prof.description || '', prof.accent_tag || accentFor(dialect, name)?.tag || '']);
-    await designCharacterVoice({ project, ch, name, prof: { ...prof, voice_brief: newBrief }, isNarrator, log, progress: (m) => progress(i / speakers.length, m) });
+    await designCharacterVoice({ project, ch, name, prof: { ...prof, voice_brief: newBrief }, isNarrator, log, pool, progress: (m) => progress(i / speakers.length, m) });
     designed++;
   }
   return { message: `${speakers.length} roles: ${reused} voices reused from the bank, ${designed} newly designed` };
@@ -386,10 +395,18 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
 
 // Design one character's voice from its brief (with a three-minute reference reading)
 // and give it to the character. Used by casting and by the voice check's redesigns.
-async function designCharacterVoice({ project, ch, name, prof, isNarrator, log, progress }) {
+async function designCharacterVoice({ project, ch, name, prof, isNarrator, log, progress, pool }) {
   const s = project.settings; const research = project.research || {};
   const work = project.plan.brief?.title || project.title;
   const brief = P.voiceDesignBrief({ name, work, prof, intensity: s.intensity, isNarrator, research: { ...research, radioVoice: s.radioVoice }, kind: project.kind });
+  // Free voices are stock voices: no reference reading is needed, only a short sample.
+  if (s.voiceProvider === 'free_pool') {
+    await progress(`Choosing a free voice for ${name}`);
+    const p = pool || { planned: {}, usedVoices: await tier.voicesInUse(project.id) };
+    const need = Math.max(200, await tier.partLength(project.id, ch.id));
+    const d = await tier.castFree({ name, prof, brief, previewText: P.previewLine(name, research, project), need, planned: p.planned, usedVoices: p.usedVoices, log });
+    return saveVoice({ project, ch, name, work, brief, prof, d, provider: d.provider });
+  }
   // About three minutes of reference speech, written for this character, so the
   // provider learns the voice and accent thoroughly.
   await progress(`Writing a three-minute reference reading for ${name}`);
@@ -407,17 +424,21 @@ Their voice and accent: ${prof.voice_brief || ''}
   try {
     await progress(`Designing the voice for ${name}`);
     const d = await designWithFallbacks(s.voiceProvider, { name, work, brief, prof, isNarrator, previewText: ref.passage, log });
-    const { save: saveBlob } = await import('../storage.js');
-    const sample = d.sample ? await saveBlob('voices', d.sampleExt || 'mp3', d.sample) : null;
-    const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, gender, age, sample_path, origin, tags)
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$9,$8) RETURNING id`,
-      [`${name} — ${work}`.slice(0, 120), s.voiceProvider, d.providerVoiceId, brief, prof.gender || null, prof.age || null, sample, [work, project.kind].filter(Boolean), d.stock ? 'stock' : 'designed']);
-    await q('UPDATE characters SET voice_id=$2, updated_at=now() WHERE id=$1', [ch.id, v.id]);
-    return v.id;
+    return saveVoice({ project, ch, name, work, brief, prof, d, provider: s.voiceProvider });
   } catch (e) {
     await log(`Could not get a voice for ${name}: ${e.message}`, 'warn');
     throw e;
   }
+}
+
+async function saveVoice({ project, ch, name, work, brief, prof, d, provider }) {
+  const { save: saveBlob } = await import('../storage.js');
+  const sample = d.sample ? await saveBlob('voices', d.sampleExt || 'mp3', d.sample) : null;
+  const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, gender, age, sample_path, origin, tags)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7,$9,$8) RETURNING id`,
+    [`${name} — ${work}`.slice(0, 120), provider, d.providerVoiceId, brief, prof.gender || null, prof.age || null, sample, [work, project.kind].filter(Boolean), d.stock ? 'stock' : 'designed']);
+  await q('UPDATE characters SET voice_id=$2, updated_at=now() WHERE id=$1', [ch.id, v.id]);
+  return v.id;
 }
 
 // ---------------------------------------------------------------- voice check
@@ -446,7 +467,9 @@ STEP_DEFS.voicecheck.run = async ({ project, progress, log }) => {
     if (ch.performance?.voice_check?.voice_id === voiceId && ch.performance.voice_check.matches) { ok++; continue; }
     for (let attempt = 0; ; attempt++) {
       if (!samplePath) { unchecked.push(ch.name); break; }
+      const identity = a?.identity || (prof.identity && !/not established/i.test(prof.identity) ? prof.identity : '');
       const intended = [`Name: ${ch.name}${isNarrator ? ' (narrator)' : ''}`, `Who: ${ch.description || prof.description || ''}`,
+        identity ? `Identity and community: ${identity}` : '', a?.description ? `Accent intended (the real one, for this community and region): ${a.description}` : '',
         a?.person ? `Really: ${a.person.real_person}, age ${a.person.age_at_date}, ${a.person.sex}` : '', `Sex: ${a?.sex || prof.gender || 'as the description implies'}; age: ${prof.age || a?.person?.age_at_date || 'as the description implies'}`,
         `Voice and accent wanted: ${brief}`].filter(Boolean).join('\n');
       let verdict;
@@ -477,7 +500,42 @@ STEP_DEFS.voicecheck.run = async ({ project, progress, log }) => {
 };
 
 // ---------------------------------------------------------------- perform / sfx / music
-STEP_DEFS.perform.run = async ({ project }) => ({ fanout: await enqueueClips(project.id, 'perform', ['voice']), message: await alreadyMade(project.id, 'voice', 'lines') });
+STEP_DEFS.perform.run = async ({ project, progress, log }) => {
+  const recast = await recastExhaustedFreeVoices({ project, progress, log });
+  const made = await alreadyMade(project.id, 'voice', 'lines');
+  return { fanout: await enqueueClips(project.id, 'perform', ['voice']), message: recast ? `${made}; ${recast} recast to another free provider` : made };
+};
+
+// A character on a free provider keeps that voice for the whole play. If the provider's
+// allowance can no longer carry what the character still has to say, the character is
+// recast with another free provider before any line is spoken, and every line already
+// recorded in the old voice is recorded again, so the voice never changes mid-play.
+async function recastExhaustedFreeVoices({ project, progress, log }) {
+  const cast = await many(`SELECT c.*, v.provider FROM project_cast pc JOIN characters c ON c.id=pc.character_id
+                           JOIN voices v ON v.id=c.voice_id WHERE pc.project_id=$1`, [project.id]);
+  const free = cast.filter((c) => isFree(c.provider));
+  if (!free.length) return 0;
+  // What each provider still has to carry for this production.
+  const owed = {};
+  for (const c of free) owed[c.provider] = (owed[c.provider] || 0) + await tier.partLength(project.id, c.id);
+  let n = 0;
+  const pool = { planned: {}, usedVoices: await tier.voicesInUse(project.id) };
+  const research = project.research || {};
+  for (const c of free) {
+    const part = await tier.partLength(project.id, c.id);
+    if (!part || (await tier.remaining(c.provider)) >= owed[c.provider]) continue;
+    owed[c.provider] -= part;
+    await progress?.(0, `Recasting ${c.name}: ${c.provider}'s free allowance cannot carry the rest of the part`);
+    const prof = (research.characters || []).find((x) => x.name.toLowerCase() === c.name.toLowerCase()) || {};
+    await q(`UPDATE clips SET status='pending', audio_path=NULL, duration_ms=NULL WHERE project_id=$1 AND character_id=$2 AND track='voice'`, [project.id, c.id]);
+    const need = await tier.partLength(project.id, c.id);
+    const d = await tier.castFree({ name: c.name, prof, brief: c.voice_brief || '', previewText: P.previewLine(c.name, research, project), need, planned: pool.planned, usedVoices: pool.usedVoices, log });
+    await saveVoice({ project, ch: c, name: c.name, work: project.plan?.brief?.title || project.title, brief: c.voice_brief || '', prof, d, provider: d.provider });
+    await log(`${c.name} recast with ${d.provider} (the previous free allowance could not carry the rest of the part); their lines will be recorded again in the new voice.`, 'warn');
+    n++;
+  }
+  return n;
+}
 
 // Shown when a re-run finds every clip of a track already made.
 async function alreadyMade(projectId, track, noun) {

@@ -156,8 +156,9 @@ async function swapIn(clip, r, out, cand) {
   const alts = [...(p.chosen ? [p.chosen] : []), ...(p.alternatives || [])].filter((x) => x.url !== cand.url || x.archiveId !== cand.archiveId);
   const takes = clip.audio_path ? [...(clip.takes || []), { audio_path: clip.audio_path, duration_ms: clip.duration_ms, at: new Date(), credit: p.credit || null }].slice(-5) : clip.takes;
   await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now(),
-           params = (params - 'provider_override') || jsonb_build_object('credit', $5::jsonb, 'chosen', $6::jsonb, 'alternatives', $7::jsonb) WHERE id=$1`,
-    [clip.id, r.path, r.durationMs, JSON.stringify(takes), JSON.stringify(out.credit), JSON.stringify(out.chosen), JSON.stringify(alts.slice(0, 16))]);
+           params = (params - 'provider_override') || jsonb_build_object('credit', $5::jsonb, 'chosen', $6::jsonb, 'alternatives', $7::jsonb, 'made', $8::jsonb) WHERE id=$1`,
+    [clip.id, r.path, r.durationMs, JSON.stringify(takes), JSON.stringify(out.credit), JSON.stringify(out.chosen), JSON.stringify(alts.slice(0, 16)),
+      JSON.stringify({ at: new Date().toISOString(), track: clip.track, provider: 'commons', chosen_in_studio: true, chosen: out.chosen, prompt: clip.text })]);
 }
 
 // Design candidate voices for a character from its description plus a correction (for
@@ -229,4 +230,31 @@ clipMenu.post('/characters/:id/gpu-voice', wrap(async (req, res) => {
   const v = await one(`INSERT INTO voices (name, provider, provider_voice_id, description, sample_path, origin, tags) VALUES ($1,$2,$3,$4,$5,'designed',$6) RETURNING id, name, provider, sample_path`,
     [`${ch.vname || ch.name} (${engine})`.slice(0, 120), engine, specFromSample(ch.sample_path), ch.vdesc || ch.voice_brief || '', ch.sample_path, [engine, ch.work].filter(Boolean)]);
   res.json(v);
+}));
+
+// How a clip was made: what was recorded when it was generated (params.made), and, for clips
+// made before that was recorded, the best reconstruction (the voice the line's character or
+// the line itself has now, its full description, the GPU worker's job), marked as such.
+clipMenu.get('/clips/:id/made', wrap(async (req, res) => {
+  const { clip, project } = await clipAndProject(num(req.params.id));
+  const p = clip.params || {};
+  const s = project.settings || {};
+  const out = { clip: { id: clip.id, track: clip.track, kind: clip.kind, text: clip.text, direction: clip.direction, emotion: clip.emotion, status: clip.status, error: clip.error, duration_ms: clip.duration_ms, updated_at: clip.updated_at, takes: (clip.takes || []).length },
+    made: p.made || null,
+    production: { title: project.title, voiceProvider: s.voiceProvider, accentMethod: s.accentMethod, realization: project.research?.dialect?.realization || null, intensity: s.intensity, radioVoice: s.radioVoice, llmProvider: s.llmProvider, musicProvider: s.musicProvider, sfxProvider: s.sfxProvider } };
+  if (clip.track === 'voice') {
+    const ch = await one(`SELECT id, name, work, description, voice_brief, voice_id, performance FROM characters WHERE id=$1`, [clip.character_id]);
+    const vid = p.made?.voice_id || p.voice_override || ch?.voice_id;
+    const v = vid ? await one('SELECT id, name, provider, provider_voice_id, description, origin, gender, age, sample_path, created_at, settings FROM voices WHERE id=$1', [vid]) : null;
+    out.character = ch ? { name: ch.name, description: ch.description, voice_brief: ch.voice_brief, accent_tag: ch.performance?.accent_tag || '', voice_check: ch.performance?.voice_check || null } : null;
+    out.voice = v ? { ...v, spec: (() => { try { return JSON.parse(v.provider_voice_id); } catch { return null; } })(), provider_voice_id: undefined } : null;
+    out.voice_is_current_guess = !p.made;
+    const { accentFor } = await import('./pipeline/dialect.js');
+    out.accent = accentFor(project.research?.dialect, ch?.name) || null;
+    if (out.accent?.person) out.accent = { tier: out.accent.tier, identity: out.accent.identity, description: out.accent.description, tag: out.accent.tag, real_person: out.accent.person.real_person };
+  } else {
+    out.sound = { source: p.provider_override || (clip.track === 'music' ? s.musicProvider : s.sfxProvider) || 'commons', credit: p.credit || null, chosen: p.chosen || null, seconds: p.seconds, role: p.role };
+  }
+  out.job = await one(`SELECT id, engine, status, worker, attempts, error, voice, created_at, updated_at FROM tts_jobs WHERE clip_id=$1 ORDER BY id DESC LIMIT 1`, [clip.id]).catch(() => null);
+  res.json(out);
 }));

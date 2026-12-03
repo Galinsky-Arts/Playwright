@@ -98,7 +98,7 @@ Cover:
 export const researchExtractPrompt = (p, notes) => `Research notes:
 """${notes}"""
 
-Production type: ${p.kind}. Turn these notes into the production bible. era_accent is the one shared baseline for how everyone in this production speaks (period, place, accent family); every voice must fit it. For each character: represents = the real person or type they stand for; real_voice = how that real person sounded; dramatic_voice = the heightened version; voice_brief = a vivid casting description combining the two for a voice designer (gender, age, timbre, pitch, pace, accent within era_accent, attitude). notes_for_user lists anything the client should know before approving (factual corrections to their instructions, sensitive content, doubts about the edition).`;
+Production type: ${p.kind}. Turn these notes into the production bible. era_accent is the one shared baseline for how everyone in this production speaks (period, place, accent family); every voice must fit it. For each character: identity = their racial or ethnic identity and community (region, class) as the text, cast list, stage directions or historical setting establishes it, or "not established" (never guess; never leave it out when the text makes it plain, e.g. a Black family and white officers in Georgia Douglas Johnson's "A Sunday Morning in the South"); represents = the real person or type they stand for; real_voice = how that real person sounded; dramatic_voice = the heightened version; voice_brief = a vivid casting description combining the two for a voice designer (gender, age, timbre, pitch, pace, accent within era_accent, attitude). notes_for_user lists anything the client should know before approving (factual corrections to their instructions, sensitive content, doubts about the edition).`;
 
 export const RESEARCH_SCHEMA = {
   type: 'object',
@@ -116,6 +116,7 @@ export const RESEARCH_SCHEMA = {
           description: { type: 'string' },
           gender: { type: 'string' },
           age: { type: 'string' },
+          identity: { type: 'string', description: 'Racial or ethnic identity and community as the text or setting establishes it, e.g. "African American, rural Alabama"; or "not established"' },
           represents: { type: 'string', description: 'Real person (or real type) this character portrays or satirises, with evidence' },
           real_voice: { type: 'string', description: 'How that real person would have sounded' },
           dramatic_voice: { type: 'string', description: 'The heightened, dramatic version of that voice' },
@@ -238,10 +239,15 @@ export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, rese
   const era = !spec && research.era_accent ? `Accent and era (shared by the whole cast): ${research.era_accent}. ` : '';
   const real = !spec && prof.real_voice ? `Based on the real voice: ${prof.real_voice}. ` : '';
   const authorNarrator = isNarrator && !/^(narrator|announcer)$/i.test(name);
-  // The golden-age radio sound lives in the voice (there is no post-processing): the
-  // announcer always has it; every character has it when settings.radioVoice is 'all'.
+  // Who the character is (racial or ethnic identity and community, where established) comes
+  // first if the brief does not already say it: without it a voice designer defaults to
+  // whatever voice it thinks typical, and a Black family was voiced as white English speakers.
+  const who = prof.identity && !/not established/i.test(prof.identity) && !base.toLowerCase().includes(String(prof.identity).split(/[,;]/)[0].trim().toLowerCase()) ? `Who they are: ${prof.identity}. ` : '';
+  // An old-time radio sound designed into a voice comes out as a dull, narrow, noisy
+  // recording, so voices are clean by default; settings.radioVoice can still ask for it
+  // ('announcer' or 'all').
   const announcer = /^announcer$/i.test(name);
-  const radio = announcer || research.radioVoice === 'all';
+  const radio = (announcer && research.radioVoice === 'announcer') || research.radioVoice === 'all';
   const acting = 'A brilliant classical stage actor with an expressive, flexible voice that carries real emotion (anger, scorn, fear, grief, triumph), speaking naturally by the sense of the words, never sing-song.';
   const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.'
     : authorNarrator ? `${name} in person, the author, introducing and guiding the listener through their own work like the host of a golden-age radio drama: close to the microphone, intimate, warm and poised, with an expert actor's command of the words.`
@@ -250,7 +256,7 @@ export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, rese
     : `${acting}${spec ? '' : ` ${prof.dramatic_voice || intensityNote(intensity)}`}`;
   // The character's own voice and accent come first, so the limit never cuts them.
   const tone = radio ? (base.includes('1930s–1940s network radio') ? 'No reverb or background noise.' : `${RADIO_TONE} No reverb or background noise.`) : 'Dry, clean studio recording with no reverb or background noise.';
-  return `Character: ${name} in "${work}". ${base.trim()} ${style} ${real}${base.includes('Accent:') || announcer ? '' : era}${tone}`.slice(0, 1990);
+  return `Character: ${name} in "${work}". ${who}${base.trim()} ${style} ${real}${base.includes('Accent:') || announcer ? '' : era}${tone}`.slice(0, 1990);
 }
 
 export function previewLine(name, research, p) {
