@@ -124,12 +124,12 @@ async function renderHome() {
   let suggestTimer = null, suggestedFor = '', suggesting = false;
   // Once the description is written (and again when it changes a lot), suggest the playwrights
   // whose own plays are most like it. Picks the user made by hand stay.
-  const autoSuggest = async () => {
+  const autoSuggest = async (force) => {
     const pv = app.querySelector('#prompt')?.value.trim() || '';
-    if (mode !== 'write' || pv.length < 30 || pv === suggestedFor || !methods.some((x) => x.status === 'ready')) return;
+    if (mode !== 'write' || pv.length < 30 || (pv === suggestedFor && !force) || !methods.some((x) => x.status === 'ready')) return;
     suggestedFor = pv; suggesting = true; renderMethodRow();
     try {
-      const r = await api('/methods/suggest', { body: { prompt: pv, kind } });
+      const r = await api('/methods/suggest', { body: { prompt: pv, kind, filter: filt } });
       if (suggestedFor !== pv) return; // a newer description is on its way
       suggestions = r;
       chosen = chosen.filter((x) => !auto.has(x));
@@ -138,21 +138,52 @@ async function renderHome() {
     } catch (e) { suggestions = { recommendations: [], note: `Could not suggest methods: ${e.message}` }; }
     suggesting = false; renderMethodRow();
   };
+  // The playwright filter: starts from the saved default; changing it here applies to this
+  // production's suggestions (and to the browse list when "apply here too" is ticked).
+  let filt = await api('/settings/method-filter').catch(() => ({ topPercent: null, minScore: null }));
+  let browse = false, bq = '', bsort = localStorage.getItem('pw.bsort') || 'overall', bApply = localStorage.getItem('pw.bapply') === '1';
   const renderMethodRow = () => {
     const row = app.querySelector('#mrow'); if (!row) return;
     const ready = methods.filter((x) => x.status === 'ready');
+    const byId = new Map(ready.map((x) => [Number(x.id), x]));
     const whyOf = (mid) => suggestions?.recommendations.find((r) => r.method_id === mid)?.why;
-    row.innerHTML = `<label class="inline">Method</label>
-      ${chosen.length ? chosen.map((mid) => { const x = ready.find((r) => Number(r.id) === mid); const why = whyOf(mid); return x ? `<span class="chip" title="${esc(why || x.summary || '')}">${auto.has(mid) ? '★ ' : ''}${esc(x.playwright)}<button data-unpick="${mid}" aria-label="Remove">×</button></span>` : ''; }).join('') : '<span class="chip muted">House method</span>'}
-      ${ready.some((x) => !chosen.includes(Number(x.id))) ? `<select id="mpick"><option value="">${chosen.length ? '+ Compare with…' : '+ Choose a playwright…'}</option>${ready.filter((x) => !chosen.includes(Number(x.id))).map((x) => `<option value="${x.id}">${esc(surnameFirst(x.playwright))}${x.title ? ` — ${esc(x.title)}` : ''}</option>`).join('')}</select>` : ''}
-      <span class="tiny muted">${suggesting ? 'Finding playwrights whose plays are like this…'
+    const pool = ready.filter((x) => passesFilter(x, filt)).length;
+    row.innerHTML = `<div class="row" style="gap:8px;width:100%"><label class="inline">Method</label>
+      ${chosen.length ? chosen.map((mid) => { const x = byId.get(mid); const why = whyOf(mid); return x ? `<span class="chip" title="${esc(why || x.summary || '')}">${auto.has(mid) ? '★ ' : ''}${scoreBadge(x)} ${esc(x.playwright)}<button data-unpick="${mid}" aria-label="Remove">×</button></span>` : ''; }).join('') : '<span class="chip muted">House method</span>'}
+      ${ready.length ? `<button class="sm" id="mbrowse">${browse ? 'Close the list' : chosen.length ? '+ Compare with…' : '+ Choose a playwright…'}</button>` : ''}</div>
+      <div class="row tiny" style="gap:8px;width:100%">
+        <span class="muted">Suggest from</span>${filterControls(filt, 'nf_')}
+        <span class="muted">${filterOn(filt) ? `${pool} of ${ready.length} playwrights` : ''}</span>
+        <a href="#" id="nfsave" class="tiny">save as default</a></div>
+      <div class="tiny muted" style="width:100%">${suggesting ? 'Finding playwrights whose plays are like this…'
         : !ready.length ? 'The <a href="#/methods">Method Archive</a> is empty, so the house method is used.'
         : suggestions && !suggestions.recommendations.length ? esc(suggestions.note || 'No close match in the archive; the house method will be used.')
-        : auto.size ? '★ suggested from your description (hover for why)' : chosen.length ? '' : 'Suggestions appear once you describe the play.'}
-        ${chosen.length > 1 ? ` · ${chosen.length} productions, one per method` : ''}</span>`;
-    const pick = row.querySelector('#mpick');
-    if (pick) pick.onchange = () => { if (pick.value) chosen.push(Number(pick.value)); renderMethodRow(); };
+        : auto.size ? '★ suggested from your description (hover for why). The number is the playwright\'s 1–100 rating.' : chosen.length ? '' : 'Suggestions appear once you describe the play.'}
+        ${chosen.length > 1 ? ` · ${chosen.length} productions, one per method` : ''}</div>
+      ${browse ? `<div class="mbrowse">
+        <div class="row" style="gap:8px"><input id="bq" type="search" placeholder="Search playwrights, works, styles…" value="${esc(bq)}" style="flex:1;min-width:160px">
+          <select id="bsort" style="width:auto">${Object.entries(SORTS).map(([k, v]) => `<option value="${k}" ${bsort === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
+          <label class="tiny" style="margin:0"><input type="checkbox" id="bapply" ${bApply ? 'checked' : ''} style="width:auto"> apply the filter here too</label></div>
+        <div class="mlist short" id="blist"></div></div>` : ''}`;
+    const drawList = () => {
+      const el = row.querySelector('#blist'); if (!el) return;
+      const xs = sortMethods(ready.filter((x) => !chosen.includes(Number(x.id)) && matches(x, bq) && (!bApply || passesFilter(x, filt))), bsort);
+      el.innerHTML = xs.length ? xs.map((x) => `<div class="mrow" data-pick="${x.id}" role="button" tabindex="0">${scoreBadge(x)}
+          <span class="mname"><b>${esc(surnameFirst(x.playwright))}</b>${x.title ? `<span class="muted"> — ${esc(x.title)}</span>` : ''}<span class="tiny muted mbest">${esc(x.best_for || x.summary || '')}</span></span>
+          <span class="mcomp tiny">${x.rating ? `<span>Impact <b>${rNum(x.rating.impact)}</b></span><span>Commercial <b>${rNum(x.rating.commercial)}</b></span>` : '<span class="muted">not rated</span>'}</span>
+          <span class="btn sm">Add</span></div>`).join('') : '<p class="tiny muted">No playwright matches.</p>';
+      el.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = () => { chosen.push(Number(b.dataset.pick)); renderMethodRow(); }));
+    };
+    const mb = row.querySelector('#mbrowse');
+    if (mb) mb.onclick = (e) => { e.preventDefault(); browse = !browse; renderMethodRow(); if (browse) row.querySelector('#bq')?.focus(); };
+    const bqi = row.querySelector('#bq'); if (bqi) bqi.oninput = () => { bq = bqi.value; drawList(); };
+    const bs = row.querySelector('#bsort'); if (bs) bs.onchange = () => { bsort = bs.value; localStorage.setItem('pw.bsort', bsort); drawList(); };
+    const ba = row.querySelector('#bapply'); if (ba) ba.onchange = () => { bApply = ba.checked; localStorage.setItem('pw.bapply', bApply ? '1' : '0'); drawList(); };
+    const onFilter = () => { filt = readFilter(row, 'nf_'); renderMethodRow(); autoSuggest(true); };
+    row.querySelector('#nf_top').onchange = onFilter; row.querySelector('#nf_min').onchange = onFilter;
+    row.querySelector('#nfsave').onclick = (e) => { e.preventDefault(); act(null, () => api('/settings/method-filter', { method: 'PUT', body: filt }), `Default saved: suggestions draw from ${filterText(filt)}`); };
     row.querySelectorAll('[data-unpick]').forEach((b) => (b.onclick = () => { const mid = Number(b.dataset.unpick); chosen = chosen.filter((x) => x !== mid); auto.delete(mid); renderMethodRow(); }));
+    drawList();
   };
   const methods = await api('/methods').catch(() => []);
   const draw = () => {
@@ -768,26 +799,86 @@ async function renderChatGPT() {
 // Methods are saved once and locked. When one is saved, the app turns it into a fixed
 // step-by-step writing process, used whenever a production is written with it.
 const STATUS_TEXT = { new: 'queued', systematizing: 'building its process…', waiting_chatgpt: 'waiting for ChatGPT', ready: 'process ready', failed: 'process failed' };
-const list = (title, items) => (items?.length ? `<h4 style="margin:12px 0 4px">${title}</h4><ul class="small">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
+const list = (title, items) => (items?.length ? `${title ? `<h4 style="margin:12px 0 4px">${title}</h4>` : ''}<ul class="small">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
+
+// ---------- ratings (Historical Impact 70% + Commercial Success 30%, see src/ratings.js)
+const rNum = (c) => (!c ? '—' : c.score !== null && c.score !== undefined ? `${c.score}` : `${c.range[0]}–${c.range[1]}`);
+const overallText = (r) => (!r ? '—' : r.overall !== null && r.overall !== undefined ? `${r.overall}` : `${r.overall_range[0]}–${r.overall_range[1]}`);
+const band = (r) => (!r ? 'none' : r.overall_mid >= 80 ? 'hi' : r.overall_mid >= 60 ? 'mid' : r.overall_mid >= 40 ? 'lo' : 'min');
+const scoreBadge = (x) => `<span class="score s-${band(x.rating)}" title="${x.rating ? `Overall ${overallText(x.rating)}/100 · Impact ${rNum(x.rating.impact)} · Commercial ${rNum(x.rating.commercial)} · ${x.rating.confidence} confidence${x.rating.provisional ? ' · provisional' : ''}${x.place ? ` · #${x.place.rank} of ${x.place.of} rated (top ${x.place.top_percent}%)` : ''}` : 'Not rated yet'}">${overallText(x.rating)}${x.rating?.provisional ? '<sup>p</sup>' : ''}</span>`;
+const ratingLine = (r) => (!r ? 'Not rated yet' : `Overall ${overallText(r)}/100${r.provisional ? ' (provisional)' : ''} · Impact ${rNum(r.impact)} · Commercial ${rNum(r.commercial)} · ${r.confidence[0].toUpperCase()}${r.confidence.slice(1)} confidence`);
+const filterOn = (f) => !!(f && (f.topPercent || f.minScore));
+const passesFilter = (x, f) => !filterOn(f) || (!!x.rating && !!x.place && (!f.topPercent || x.place.top_percent <= f.topPercent) && (!f.minScore || x.rating.overall_mid >= f.minScore));
+const filterText = (f) => (!filterOn(f) ? 'all playwrights' : [f.topPercent && `the top ${f.topPercent}%`, f.minScore && `rated ${f.minScore}+`].filter(Boolean).join(', ') + ' by rating');
+const TOP_OPTIONS = [5, 10, 15, 20, 25, 33, 50, 75];
+// Filter controls: "Top N%" and a minimum rating. ids are prefixed so two sets can share a page.
+const filterControls = (f, pre) => `<span class="row" style="gap:6px"><select id="${pre}top" style="width:auto"><option value="">All playwrights</option>${TOP_OPTIONS.map((n) => `<option value="${n}" ${Number(f.topPercent) === n ? 'selected' : ''}>Top ${n}%</option>`).join('')}${f.topPercent && !TOP_OPTIONS.includes(Number(f.topPercent)) ? `<option value="${f.topPercent}" selected>Top ${f.topPercent}%</option>` : ''}</select>
+  <label class="tiny muted" style="margin:0">min rating</label><input id="${pre}min" type="number" min="1" max="100" placeholder="any" value="${f.minScore || ''}" style="width:70px"></span>`;
+const readFilter = (root, pre) => ({ topPercent: Number(root.querySelector(`#${pre}top`)?.value) || null, minScore: Number(root.querySelector(`#${pre}min`)?.value) || null });
+const SORTS = {
+  overall: { label: 'Overall rating', fn: (a, b) => (b.rating?.overall_mid ?? -1) - (a.rating?.overall_mid ?? -1) },
+  impact: { label: 'Historical impact', fn: (a, b) => (b.rating?.impact.mid ?? -1) - (a.rating?.impact.mid ?? -1) },
+  commercial: { label: 'Commercial success', fn: (a, b) => (b.rating?.commercial.mid ?? -1) - (a.rating?.commercial.mid ?? -1) },
+  name: { label: 'Name (surname)', fn: () => 0 },
+};
+const sortMethods = (xs, key) => { const out = [...xs]; return key === 'name' ? out : out.sort((a, b) => SORTS[key].fn(a, b) || 0); }; // stable: ties stay in surname order
+const matches = (x, q) => !q || `${x.playwright} ${x.title || ''} ${x.summary || ''} ${x.best_for || ''} ${x.rating?.key_works?.join(' ') || ''}`.toLowerCase().includes(q.toLowerCase());
+const ss = { get: (k, d) => { try { return JSON.parse(sessionStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } } };
 
 async function renderMethods(openId) {
-  const methods = await api('/methods');
-  const byLetter = new Map();
-  for (const x of methods) { const L = surnameLetter(x.playwright); if (!byLetter.has(L)) byLetter.set(L, []); byLetter.get(L).push(x); }
+  if (openId) return renderMethod(openId);
+  const [methods, defFilter] = await Promise.all([api('/methods'), api('/settings/method-filter').catch(() => ({}))]);
+  const rated = new Set(methods.filter((x) => x.rating).map((x) => x.playwright.toLowerCase())).size;
+  const people = new Set(methods.map((x) => x.playwright.toLowerCase())).size;
+  const st = ss.get('pw.methods.view', { q: '', sort: rated ? 'overall' : 'name', f: { topPercent: null, minScore: null }, ratedOnly: false });
   app.innerHTML = `
-    <div class="card"><h1>Method Archive</h1>
-      <p class="muted small">The methods of the great playwrights, in their own terms. Each method is saved once and then locked. On saving, Playwright builds a fixed writing process from it, which is used whenever you write a production with that method.</p>
-      <h3>Index</h3>
-      ${methods.length ? [...byLetter.entries()].map(([L, xs]) => `<div class="small" style="margin:4px 0"><b>${esc(L)}</b> &nbsp; ${xs.map((x) => `<a href="#/methods/${x.id}">${esc(surnameFirst(x.playwright))}${x.title ? ` — ${esc(x.title)}` : ''}</a> <span class="pill ${x.status === 'ready' ? 'done' : x.status === 'failed' ? 'failed' : 'running'}">${esc(STATUS_TEXT[x.status] || x.status)}</span>`).join(' &nbsp; ')}</div>`).join('') : '<p class="muted">No methods yet.</p>'}
+    <div class="card"><div class="row"><h1 class="grow" style="margin:0">Method Archive</h1><span class="small muted">${methods.length} methods · ${people} playwrights · ${rated} rated</span></div>
+      <p class="muted small" style="margin:6px 0 0">The working methods of the great playwrights. Each one is turned into a fixed writing process used when you write a production with it. Playwrights are rated 1–100: <b>70% historical impact</b> (what changed because the work existed) and <b>30% commercial success</b> (paying demand in its own market).</p></div>
+    <div class="card">
+      <div class="mfilters">
+        <input id="mq" type="search" placeholder="Search playwrights, works, styles…" value="${esc(st.q)}">
+        <label class="small" style="margin:0">Sort <select id="msort" style="width:auto">${Object.entries(SORTS).map(([k, v]) => `<option value="${k}" ${st.sort === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>
+        <span class="small">Show ${filterControls(st.f, 'mf_')}</span>
+        <label class="small" style="margin:0"><input type="checkbox" id="mrated" ${st.ratedOnly ? 'checked' : ''} style="width:auto"> Rated only</label>
+      </div>
+      <div class="row small" style="margin-top:8px"><span class="muted grow" id="mdef">Automatic suggestions draw from <b>${esc(filterText(defFilter))}</b>.</span><button class="sm" id="msetdef">Use this filter for suggestions</button></div>
+      <div id="mcount" class="tiny muted" style="margin-top:10px"></div>
+      <div class="mlist" id="mlist"></div>
     </div>
-    <div id="method"></div>
-    <div class="card"><h2>Add a method</h2>
-      <div class="grid2"><div><label>Playwright</label><input id="m_pw" placeholder="e.g. Henrik Ibsen"></div><div><label>Title (optional)</label><input id="m_title" placeholder="e.g. Notes on the modern drama"></div></div>
+    <div class="card"><details><summary><b>Add a method</b></summary>
+      <div class="grid2" style="margin-top:10px"><div><label>Playwright</label><input id="m_pw" placeholder="e.g. Henrik Ibsen"></div><div><label>Title (optional)</label><input id="m_title" placeholder="e.g. Notes on the modern drama"></div></div>
       <label>Sources (where the playwright explained the method)</label><input id="m_src" placeholder="Books, letters, interviews, with page numbers">
       <label>The method</label><textarea id="m_body" style="min-height:260px" placeholder="The method in full, as it should be followed."></textarea>
       <p class="tiny muted">Once saved, a method can't be edited.</p>
-      <button class="primary" id="m_save">Save method</button></div>`;
+      <button class="primary" id="m_save">Save method</button></details></div>`;
   const v = (i) => app.querySelector(`#${i}`);
+  const draw = () => {
+    st.q = v('mq').value.trim(); st.sort = v('msort').value; st.f = readFilter(app, 'mf_'); st.ratedOnly = v('mrated').checked;
+    ss.set('pw.methods.view', st);
+    const shown = sortMethods(methods.filter((x) => matches(x, st.q) && passesFilter(x, st.f) && (!st.ratedOnly || x.rating)), st.sort);
+    v('mcount').textContent = `${shown.length} of ${methods.length} shown${filterOn(st.f) ? ` · ${filterText(st.f)} (unrated playwrights are hidden by a rating filter)` : ''}`;
+    let letter = '';
+    v('mlist').innerHTML = shown.length ? shown.map((x) => {
+      const L = st.sort === 'name' ? surnameLetter(x.playwright) : '';
+      const head = L && L !== letter ? `<div class="mletter">${esc((letter = L))}</div>` : '';
+      return `${head}<a class="mrow" href="#/methods/${x.id}">
+        ${scoreBadge(x)}
+        <span class="mname"><b>${esc(surnameFirst(x.playwright))}</b>${x.title ? `<span class="muted"> — ${esc(x.title)}</span>` : ''}
+          <span class="tiny muted mbest">${esc(x.best_for || x.summary || '')}</span></span>
+        <span class="mcomp tiny">${x.rating ? `<span title="Historical impact">Impact <b>${rNum(x.rating.impact)}</b></span><span title="Commercial success">Commercial <b>${rNum(x.rating.commercial)}</b></span><span class="muted">${esc(x.rating.confidence)}${x.place ? ` · #${x.place.rank}` : ''}</span>` : '<span class="muted">not rated yet</span>'}</span>
+        ${x.status !== 'ready' ? `<span class="pill ${x.status === 'failed' ? 'failed' : 'running'}">${esc(STATUS_TEXT[x.status] || x.status)}</span>` : ''}
+      </a>`;
+    }).join('') : '<p class="muted small">No playwright matches.</p>';
+  };
+  // The search box redraws as you type only: a redraw on its "change" (when it loses focus)
+  // would replace the list under the click that moved the focus.
+  v('mq').oninput = draw;
+  ['msort', 'mrated', 'mf_top', 'mf_min'].forEach((i) => { v(i).onchange = draw; });
+  v('mf_min').oninput = draw;
+  v('msetdef').onclick = (e) => act(e.target, async () => {
+    const f = await api('/settings/method-filter', { method: 'PUT', body: readFilter(app, 'mf_') });
+    v('mdef').innerHTML = `Automatic suggestions draw from <b>${esc(filterText(f))}</b>.`;
+  }, 'Saved as the default for suggestions');
   v('m_save').onclick = (e) => {
     if (!confirm('Save this method? It will be locked once saved.')) return;
     act(e.target, async () => {
@@ -795,27 +886,56 @@ async function renderMethods(openId) {
       location.hash = `#/methods/${r.id}`;
     }, 'Saved. Its writing process is being built now.');
   };
-  if (openId) {
-    const x = await api(`/methods/${openId}`);
-    const p = x.process || {};
-    const el = app.querySelector('#method');
-    el.className = 'card';
-    el.innerHTML = `<div class="row"><h2 class="grow" style="margin:0">${esc(x.playwright)}${x.title ? ` — ${esc(x.title)}` : ''}</h2><span class="pill ${x.status === 'ready' ? 'done' : x.status === 'failed' ? 'failed' : 'running'}">${esc(STATUS_TEXT[x.status] || x.status)}</span></div>
-      ${x.sources ? `<p class="small muted">Sources: ${esc(x.sources)}</p>` : ''}
+  draw();
+}
+
+async function renderMethod(openId) {
+  const x = await api(`/methods/${openId}`);
+  const p = x.process || {}, r = x.rating;
+  const factors = (c, names) => (c?.factors ? `<table class="ftable tiny">${Object.entries(names).map(([k, [label, max]]) => `<tr><td>${label}</td><td><b>${Array.isArray(c.factors[k]) ? c.factors[k].join('–') : c.factors[k] ?? '—'}</b> / ${max}</td></tr>`).join('')}</table>` : '');
+  const ev = (kind) => (r?.evidence || []).filter((e) => e.kind === kind);
+  const evList = (xs) => (xs.length ? `<ul class="small">${xs.map((e) => `<li>${esc(e.claim)}${e.explanation ? ` <span class="muted">${esc(e.explanation)}</span>` : ''}<br><span class="tiny muted">${[e.source, e.date, e.geography].filter(Boolean).map(esc).join(' · ')}</span></li>`).join('')}</ul>` : '<p class="tiny muted">No evidence listed.</p>');
+  app.innerHTML = `<p class="small"><a href="#/methods">← All playwrights</a></p>
+    <div class="card"><div class="row"><h1 class="grow" style="margin:0">${esc(x.playwright)}</h1>${scoreBadge(x)}</div>
+      ${x.title ? `<p class="muted" style="margin:4px 0 0">${esc(x.title)}</p>` : ''}
+      <p class="small" style="margin:10px 0 0"><b>${esc(ratingLine(r))}</b>${x.place ? ` <span class="muted">· #${x.place.rank} of ${x.place.of} rated playwrights (top ${x.place.top_percent}%)</span>` : ''}</p>
+      ${r?.summary ? `<p class="small" style="margin:6px 0 0">${esc(r.summary)}</p>` : ''}
+      ${p.summary ? `<p class="small muted" style="margin:10px 0 0"><b>Method:</b> ${esc(p.summary)}</p>` : ''}
+      ${p.best_for ? `<p class="small muted" style="margin:4px 0 0"><b>Best for:</b> ${esc(p.best_for)}</p>` : ''}
+      ${x.status !== 'ready' ? `<p><span class="pill ${x.status === 'failed' ? 'failed' : 'running'}">${esc(STATUS_TEXT[x.status] || x.status)}</span></p>` : ''}
       ${x.error ? `<p class="error">${esc(x.error)}</p><button id="m_retry" class="sm">Build the process again</button>` : ''}
-      <details ${x.process ? '' : 'open'}><summary>The method as written</summary><div class="small" style="white-space:pre-wrap;margin-top:8px">${esc(x.body)}</div></details>
-      ${x.process ? `<h3 style="margin-top:16px">The writing process</h3><p class="small">${esc(p.summary)}</p>
-        ${list('Core principles', p.core_principles)}
-        ${p.stages?.length ? `<h4 style="margin:12px 0 4px">Stages, in order</h4><ol class="small">${p.stages.map((st) => `<li><b>${esc(st.name)}</b>: ${esc(st.purpose)}<br><span class="muted">How:</span> ${esc(st.instructions)}<br><span class="muted">Produces:</span> ${esc(st.output)}</li>`).join('')}</ol>` : ''}
-        ${list('Structure', p.structure_rules)}${list('Scenes', p.scene_rules)}${list('Dialogue', p.dialogue_rules)}
-        ${list('Revision checklist', p.revision_checklist)}${list('Avoid', p.avoid)}
-        ${p.best_for ? `<p class="small"><b>Best for:</b> ${esc(p.best_for)}</p>` : ''}
-        ${list('Gaps (what the process could not capture from the method)', p.gaps)}` : '<p class="muted small">The process is being built. This page refreshes itself.</p>'}`;
-    const rt = el.querySelector('#m_retry');
-    if (rt) rt.onclick = (e) => act(e.target, async () => { await api(`/methods/${x.id}/systematize`, { body: {} }); renderMethods(x.id); });
-    if (!['ready', 'failed'].includes(x.status)) pollTimer = setTimeout(() => { if (location.hash === `#/methods/${openId}`) renderMethods(openId); }, 5000);
-    el.scrollIntoView({ block: 'start' });
-  }
+    </div>
+    ${r ? `<div class="card"><h2>Rating</h2>
+      <div class="grid2">
+        <div><h3 style="margin:0 0 4px">Historical impact · ${rNum(r.impact)} <span class="tiny muted">(70%)</span></h3>
+          ${factors(r.impact, { consequence: ['Consequence', 40], scale: ['Scale', 25], contribution: ['Contribution', 25], durability: ['Durability', 10] })}
+          ${r.impact.notes ? `<p class="small">${esc(r.impact.notes)}</p>` : ''}</div>
+        <div><h3 style="margin:0 0 4px">Commercial success · ${rNum(r.commercial)} <span class="tiny muted">(30%)</span></h3>
+          ${factors(r.commercial, { paid_demand: ['Paid demand', 50], sustained_demand: ['Sustained demand', 30], new_markets: ['New markets', 20] })}
+          ${r.commercial.raw_figures ? `<p class="small"><b>Figures:</b> ${esc(r.commercial.raw_figures)}</p>` : ''}
+          ${r.commercial.notes ? `<p class="small">${esc(r.commercial.notes)}</p>` : ''}</div>
+      </div>
+      ${r.key_works?.length ? `<p class="small"><b>Key works:</b> ${r.key_works.map(esc).join('; ')}</p>` : ''}
+      ${r.influence_note ? `<p class="small"><b>Influence on other playwrights:</b> ${esc(r.influence_note)}</p>` : ''}
+      <details><summary class="small">Evidence (${(r.evidence || []).length})</summary>
+        <h4 style="margin:10px 0 4px">Impact</h4>${evList(ev('impact'))}<h4 style="margin:10px 0 4px">Commercial</h4>${evList(ev('commercial'))}</details>
+      <p class="tiny muted">${r.reviewer ? `Rated by ${esc(r.reviewer)}` : 'Rated'}${r.rated_at ? ` on ${new Date(r.rated_at).toLocaleDateString()}` : ''}${r.second_review ? ' · second review' : ''}${r.provisional ? ' · provisional: the evidence supports a range, ranked by its middle' : ''}</p>
+    </div>` : ''}
+    <div class="card"><h2>The method</h2>
+      ${x.sources ? `<p class="small muted">Sources: ${esc(x.sources)}</p>` : ''}
+      ${x.process ? `
+        <details open><summary><b>Core principles</b></summary>${list('', p.core_principles)}</details>
+        ${p.stages?.length ? `<details><summary><b>Stages, in order (${p.stages.length})</b></summary><ol class="small">${p.stages.map((s) => `<li><b>${esc(s.name)}</b>: ${esc(s.purpose)}<br><span class="muted">How:</span> ${esc(s.instructions)}<br><span class="muted">Produces:</span> ${esc(s.output)}</li>`).join('')}</ol></details>` : ''}
+        <details><summary><b>Structure, scenes and dialogue</b></summary>${list('Structure', p.structure_rules)}${list('Scenes', p.scene_rules)}${list('Dialogue', p.dialogue_rules)}</details>
+        <details><summary><b>Revision checklist and what to avoid</b></summary>${list('Revision checklist', p.revision_checklist)}${list('Avoid', p.avoid)}</details>
+        ${p.gaps?.length ? `<details><summary><b>Gaps</b> <span class="tiny muted">(what the process could not capture)</span></summary>${list('', p.gaps)}</details>` : ''}`
+      : '<p class="muted small">The process is being built. This page refreshes itself.</p>'}
+      <details><summary><b>The method as written</b></summary><div class="small" style="white-space:pre-wrap;margin-top:8px">${esc(x.body)}</div></details>
+    </div>`;
+  const rt = app.querySelector('#m_retry');
+  if (rt) rt.onclick = (e) => act(e.target, async () => { await api(`/methods/${x.id}/systematize`, { body: {} }); renderMethods(x.id); });
+  if (!['ready', 'failed'].includes(x.status)) pollTimer = setTimeout(() => { if (location.hash === `#/methods/${openId}`) renderMethods(openId); }, 5000);
+  window.scrollTo(0, 0);
 }
 
 // ------------------------------------------------------------------ Moral Bank
