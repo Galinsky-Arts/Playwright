@@ -63,6 +63,7 @@ export async function designVoice(provider, args) {
   // built-in voices only.
   const gpu = await import('../gpuvoices.js');
   if (gpu.isGpu(provider)) {
+    if (provider === 'blended') return blendedVoice(gpu, args);
     if (provider === 'orpheus') {
       // Eight built-in voices: each character gets the one of its sex least used in this production.
       const { current } = await import('../costs.js');
@@ -191,3 +192,36 @@ export async function sfx(provider, args) {
 export const cloneVoice = voices.clone;
 export const listStock = (p, q) => (fake() ? [{ id: 'fake-stock', name: 'Test voice', description: 'test' }] : voices.listStock(p, q));
 export { withSafePrompt as _withSafePrompt };
+
+// A blended voice for one character: the library voices (with samples) that fit the character
+// are chosen, then the GPU worker blends them until none is recognisable above 50%.
+async function blendedVoice(gpu, { name, description }) {
+  const { many } = await import('../db.js');
+  const { current } = await import('../costs.js');
+  const pid = current().projectId;
+  const pool = await many(`SELECT v.id, v.name, v.provider, v.description, v.gender, v.age, v.sample_path FROM voices v
+                           WHERE v.sample_path IS NOT NULL AND v.provider <> 'blended' AND v.description <> ''
+                           ORDER BY v.updated_at DESC LIMIT 200`);
+  if (pool.length < 2) throw Object.assign(new Error('Blended voices are mixed from voices in your library, and it has fewer than two with samples'), { permanent: true });
+  const pick = await structured({
+    system: 'You choose source voices for blending a new voice for a radio-drama character. A blend sounds like a mixture of its sources, so every source must fit the character: the same sex, a similar age, and the same racial or ethnic identity, community and accent wherever the character\'s description states them. Never include a voice from another country, community or accent to make up the numbers: fewer good sources are better than one wrong one.',
+    prompt: `Character's voice description:\n${String(description).slice(0, 2500)}\n\nLibrary voices (index: name | provider | description):\n${pool.map((v, i) => `${i}: ${v.name} | ${v.provider} | ${String(v.description).replace(/\s+/g, ' ').slice(0, 400)}`).join('\n')}\n\nList up to 6 voices that fit, best first, and say in one sentence why each fits. If fewer than two fit, list only those that do.`,
+    schema: { type: 'object', properties: { picks: { type: 'array', items: { type: 'object', properties: { index: { type: 'integer' }, why: { type: 'string' } }, required: ['index', 'why'] } } }, required: ['picks'] },
+    operation: 'blend_sources', maxTokens: 4000,
+    fake: () => ({ picks: pool.slice(0, 3).map((v, i) => ({ index: i, why: 'test' })) }),
+  });
+  const chosen = [...new Map((pick.picks || []).filter((p) => pool[p.index]).map((p) => [p.index, { ...pool[p.index], why: p.why }])).values()];
+  if (chosen.length < 2) throw Object.assign(new Error(`Not enough voices in the library fit ${name} to blend (found ${chosen.length}). Add or design voices that fit this character first, then recast it.`), { permanent: true });
+  // Each character starts from a different source and seed, and must not sound like any other
+  // blended voice already cast in this production.
+  const h = [...String(name)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const ordered = chosen.map((_, i) => chosen[(i + h) % chosen.length]);
+  const others = pid ? await many(`SELECT v.name, v.provider_voice_id FROM project_cast pc JOIN characters c ON c.id=pc.character_id JOIN voices v ON v.id=c.voice_id
+                                   WHERE pc.project_id=$1 AND v.provider='blended'`, [pid]) : [];
+  const avoid = others.map((o) => ({ name: o.name, ref: gpu.voiceSpec({ provider_voice_id: o.provider_voice_id }).ref })).filter((a) => a.ref);
+  const b = await gpu.blendVoice({ sources: ordered.map((v) => ({ ref: v.sample_path, voice_id: v.id, name: v.name })), avoid, seed: h % 100000 });
+  const { ensureLocal } = await import('../storage.js');
+  const sample = await fs.promises.readFile(await ensureLocal(b.ref));
+  return { providerVoiceId: gpu.makeSpec({ ref: b.ref, blend: { sources: ordered.map((v) => ({ voice_id: v.id, name: v.name, why: v.why })), avoided: avoid.map((a) => a.name), rounds: b.result?.rounds || [], job: b.jobId } }),
+    sample, sampleExt: (b.ref.split('.').pop() || 'wav'), blendedFrom: ordered.map((v) => v.name) };
+}

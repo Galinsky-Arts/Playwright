@@ -19,6 +19,7 @@ import { save as saveBlob } from '../storage.js';
 import { searchAll, fetchText, fetchResearchSource, parseSourceList } from '../sources.js';
 import { listLogins, saveLogin, deleteLogin } from '../sitelogins.js';
 import { clipMenu } from '../clipmenu.js';
+import { copies } from '../copies.js';
 import { monitor } from '../monitor.js';
 
 export const api = express.Router();
@@ -26,6 +27,8 @@ export const api = express.Router();
 api.use(monitor);
 // The studio's right-click clip menu (src/clipmenu.js).
 api.use(clipMenu);
+// Copies of a production, one per casting method (src/copies.js).
+api.use(copies);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 10 } });
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
   console.error(req.method, req.path, e);

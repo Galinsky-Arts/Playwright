@@ -321,7 +321,10 @@ async function writeCues(project, rawCues) {
 
 // ---------------------------------------------------------------- cast
 STEP_DEFS.cast.run = async ({ project, progress, log }) => {
-  const work = project.plan.brief?.title || project.title;
+  // A copy made to compare casting methods keeps its own characters (settings.castSet):
+  // characters are shared by every production of a work, so without it recasting one copy
+  // would recast them all.
+  const work = `${project.plan.brief?.title || project.title}${project.settings?.castSet ? ` (${project.settings.castSet} cast)` : ''}`;
   const s = project.settings;
   const research = project.research || {};
   const speakers = await many(`SELECT params->>'character_name' AS name, count(*)::int AS n FROM clips

@@ -21,6 +21,9 @@ import { ingest } from './audio.js';
 import { ensureLocal, save as saveBlob } from './storage.js';
 
 export const GPU_ENGINES = {
+  // Blended: each character's voice is blended from several library voices that fit them until
+  // no source is recognisable above 50%, then spoken by Chatterbox (see blendVoice below).
+  blended: { label: 'Blended on your GPU worker (library voices that fit each character, mixed until none is recognisable; free)', reference: true, blend: true },
   chatterbox: { label: 'Chatterbox on your GPU worker (free, unlimited; the default)', reference: true },
   dia: { label: 'Dia on your GPU worker (free, unlimited; dialogue)', reference: true },
   orpheus: { label: 'Orpheus on your GPU worker (free, unlimited; 8 built-in voices)', reference: false },
@@ -33,7 +36,7 @@ const CLAIM_MINUTES = Number(process.env.TTS_CLAIM_MINUTES || 15);
 // Workers older than this get no work (they would fail on what newer ones handle): 2 = loads
 // Dia's reference itself, checks each take by ear, prefers its loaded engine; 3 = gives Whisper
 // decoded audio (its file reader fails on Kaggle's PyAV).
-const MIN_PROTOCOL = 3;
+const MIN_PROTOCOL = 4; // 4 = makes blended voices
 
 // A voice's provider_voice_id holds what the worker needs, as JSON:
 // { ref: <blob key of the reference recording>, text: <its words, if known> } or { name: <stock voice> }.
@@ -57,7 +60,7 @@ export async function queueClip({ clip, voice, line, stepKey, relayout }) {
   const r = await one(`INSERT INTO tts_jobs (engine, kind, clip_id, voice_id, step_key, relayout, voice, line) VALUES ($1,'clip',$2,$3,$4,$5,$6,$7)
                        ON CONFLICT (clip_id) WHERE status IN ('queued','claimed') AND clip_id IS NOT NULL
                        DO UPDATE SET voice=EXCLUDED.voice, line=EXCLUDED.line, voice_id=EXCLUDED.voice_id, step_key=EXCLUDED.step_key, relayout=EXCLUDED.relayout, updated_at=now()
-                       RETURNING id`, [voice.provider, clip.id, voice.id || null, stepKey || null, !!relayout, spec, lineFor(line)]);
+                       RETURNING id`, [voice.provider === 'blended' ? 'chatterbox' : voice.provider, clip.id, voice.id || null, stepKey || null, !!relayout, spec, lineFor(line)]);
   await q(`UPDATE clips SET status='waiting_worker', error=NULL, updated_at=now() WHERE id=$1`, [clip.id]);
   return r.id;
 }
@@ -114,13 +117,14 @@ gpuWorker.post('/worker/claim', authed, wrap(async (req, res) => {
   if (!j) return res.json({ job: null });
   // The reference recording is fetched through the worker API (the media route needs the site password).
   if (j.voice.ref) j.voice.ref_url = `/worker/reference?key=${encodeURIComponent(j.voice.ref)}`;
+  for (const s of [...(j.voice.sources || []), ...(j.voice.avoid || [])]) s.ref_url = `/worker/reference?key=${encodeURIComponent(s.ref)}`;
   res.json({ job: j });
 }));
 
 gpuWorker.get('/worker/reference', authed, wrap(async (req, res) => {
   const key = String(req.query.key || '');
   if (!/^[\w/.-]+$/.test(key) || key.includes('..')) return res.status(400).end();
-  const known = await one(`SELECT 1 FROM tts_jobs WHERE voice->>'ref'=$1 AND status IN ('queued','claimed') LIMIT 1`, [key]);
+  const known = await one(`SELECT 1 FROM tts_jobs WHERE (voice->>'ref'=$1 OR voice->'sources' @> jsonb_build_array(jsonb_build_object('ref', $1::text)) OR voice->'avoid' @> jsonb_build_array(jsonb_build_object('ref', $1::text))) AND status IN ('queued','claimed') LIMIT 1`, [key]);
   if (!known) return res.status(404).end();
   res.sendFile(await ensureLocal(key));
 }));
@@ -130,9 +134,10 @@ gpuWorker.post('/worker/jobs/:id/result', authed, upload.single('audio'), wrap(a
   if (!j) return res.status(409).json({ error: 'no such claimed job (it may have been taken back after a long wait)' });
   if (!req.file?.buffer?.length) return res.status(400).json({ error: 'audio file required' });
   const ext = (req.file.originalname.split('.').pop() || 'wav').toLowerCase().replace(/[^a-z0-9]/g, '') || 'wav';
-  if (j.kind === 'audition') {
-    const path = await saveBlob('auditions', ext, req.file.buffer);
-    await q(`UPDATE tts_jobs SET status='done', result_path=$2, updated_at=now() WHERE id=$1`, [j.id, path]);
+  if (j.kind === 'audition' || j.kind === 'blend') {
+    const path = await saveBlob(j.kind === 'blend' ? 'voices' : 'auditions', ext, req.file.buffer);
+    let result = null; try { result = req.body?.result ? JSON.parse(req.body.result) : null; } catch { /* no record */ }
+    await q(`UPDATE tts_jobs SET status='done', result_path=$2, result=$3, updated_at=now() WHERE id=$1`, [j.id, path, result]);
     return res.json({ ok: true });
   }
   const clip = await one('SELECT * FROM clips WHERE id=$1', [j.clip_id]);
@@ -186,4 +191,27 @@ export function orpheusVoice(description, used = []) {
   const pool = ORPHEUS_VOICES.filter(([, g]) => !want || g === want).map(([n]) => n);
   const count = (n) => used.filter((u) => u === n).length;
   return pool.reduce((best, n) => (count(n) < count(best) ? n : best), pool[0]);
+}
+
+// ------------------------------------------------------------------ blended voices
+// The worker blends the sources until none is recognisable above `threshold` (0.5): each
+// round averages the sources' speaker fingerprints, weighting a source less the more it is
+// still recognised, speaks a passage, and speaks the next round from that passage's own
+// sound; another source is added while any is still recognisable. Returns the job's result
+// once the worker has finished (casting waits for it).
+export async function blendVoice({ sources, avoid = [], seed = 0, threshold = 0.5, passage, waitMinutes = 30 }) {
+  if (!workerEnabled()) throw Object.assign(new Error('Blended voices are made by the GPU worker: set TTS_WORKER_TOKEN and start it'), { permanent: true });
+  if (sources.length < 2) throw Object.assign(new Error('A blend needs at least two library voices that fit the character'), { permanent: true });
+  const j = await one(`INSERT INTO tts_jobs (engine, kind, voice, line) VALUES ('chatterbox','blend',$1,$2) RETURNING id`,
+    // `avoid`: other characters' blended voices in this production; the new voice must not be
+    // recognisable as any of them either, so no two characters share a voice.
+    [{ sources: sources.map((s) => ({ ref: s.ref, voice_id: s.voice_id, name: s.name })), avoid: avoid.map((a) => ({ ref: a.ref, name: a.name })), seed, threshold }, { text: passage || 'The town was quiet that morning. I remember the bells, the long walk to church, and the smell of bread from every kitchen on the road.' }]);
+  const until = Date.now() + waitMinutes * 60_000;
+  while (Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 5000));
+    const r = await one('SELECT status, result_path, result, error FROM tts_jobs WHERE id=$1', [j.id]);
+    if (r.status === 'done') return { ref: r.result_path, result: r.result || {}, jobId: j.id };
+    if (r.status === 'failed') throw new Error(`The worker could not blend this voice: ${r.error}`);
+  }
+  throw new Error(`The GPU worker did not blend this voice within ${waitMinutes} minutes: is it running?`);
 }

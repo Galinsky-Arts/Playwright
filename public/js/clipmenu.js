@@ -260,6 +260,7 @@ export async function openMade({ clipId, x, y }) {
       ${row('Voice', `${txt(m.voice_name || v.name)}${v.origin ? ` <span class="muted">(${txt(v.origin)}${v.created_at ? `, ${when(v.created_at)}` : ''})</span>` : ''}${v.sample_path ? ` <button class="sm" id="mk_sample">▶ sample</button>` : ''}${m.line_voice ? ' <span class="pill">this line only</span>' : ''}`)}
       ${row('Reference recording', spec.ref ? `${txt(spec.ref)}${spec.from ? ` <span class="muted">(designed with ${txt(spec.from)})</span>` : ''} <button class="sm" id="mk_ref">▶</button>` : '')}
       ${row('Built-in voice', txt(spec.name || m.stock_voice))}
+      ${row('Blended from', spec.blend ? `${spec.blend.sources.map((x) => `<b>${txt(x.name)}</b>${x.why ? ` <span class="muted">(${txt(x.why)})</span>` : ''}`).join('<br>')}${(() => { const r = (spec.blend.rounds || []).slice(-1)[0]; return r ? `<br><span class="muted">${spec.blend.rounds.length} rounds; final recognition of each source: ${r.recognition.map((x) => `${Math.round(x * 100)}%`).join(', ')}</span>` : ''; })()}` : '')}
       ${row('Worker', m.worker ? `${txt(m.worker)}${m.attempts ? `, attempt ${m.attempts}` : ''}` : '')}
       ${row('Text sent', long(m.sent_text))}
       ${row('Direction', txt(m.direction ?? d.clip.direction))}
