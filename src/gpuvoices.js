@@ -139,7 +139,10 @@ gpuWorker.post('/worker/jobs/:id/result', authed, upload.single('audio'), wrap(a
   if (!clip) { await q(`UPDATE tts_jobs SET status='done', error='clip deleted', updated_at=now() WHERE id=$1`, [j.id]); return res.json({ ok: true }); }
   const r = await ingest(req.file.buffer, ext, `projects/${clip.project_id}/voice`, { speech: true });
   const takes = clip.audio_path ? [...(clip.takes || []), { audio_path: clip.audio_path, duration_ms: clip.duration_ms, at: new Date() }].slice(-5) : clip.takes;
-  await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now() WHERE id=$1`, [clip.id, r.path, r.durationMs, JSON.stringify(takes)]);
+  const v = j.voice_id ? await one('SELECT id, name, provider FROM voices WHERE id=$1', [j.voice_id]) : null;
+  const made = { at: new Date().toISOString(), track: 'voice', provider: j.engine, model: j.engine, voice_id: v?.id || null, voice_name: v?.name || '', worker: j.worker, attempts: j.attempts,
+    reference: j.voice?.ref || '', reference_from: j.voice?.from || '', stock_voice: j.voice?.name || '', direction: j.line?.direction || '', emotion: j.line?.emotion || '', speed: j.line?.speed ?? 1, sent_text: j.line?.text || '' };
+  await q(`UPDATE clips SET audio_path=$2, duration_ms=$3, status='ready', error=NULL, takes=$4, updated_at=now(), params = params || jsonb_build_object('made', $5::jsonb) WHERE id=$1`, [clip.id, r.path, r.durationMs, JSON.stringify(takes), JSON.stringify(made)]);
   await q(`UPDATE tts_jobs SET status='done', result_path=$2, updated_at=now() WHERE id=$1`, [j.id, r.path]);
   const { layout } = await import('./pipeline/layout.js');
   const { settleFanout } = await import('./pipeline/runner.js');

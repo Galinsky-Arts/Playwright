@@ -1,7 +1,7 @@
 // The studio: a simple multitrack editor. Click a clip to edit or re-record it,
 // drag it to move it, play from anywhere, and export the final mix.
 import { api, esc, toast, fmtTime, media, act } from './lib.js';
-import { openClipMenu, closeClipMenu } from './clipmenu.js';
+import { openClipMenu, closeClipMenu, openMade } from './clipmenu.js';
 
 // Rows ("lanes"): one per character, each at its own place left or right, plus any
 // extra rows a character needs for another position; one row for effects, one for music.
@@ -326,6 +326,7 @@ export async function renderStudio(root, projectId) {
         <button class="sm" id="addline">+ Line after</button><button class="sm" id="addsfx">+ Sound after</button><button class="sm" id="addmus">+ Music after</button>
         <button class="sm danger" id="del">Delete</button>
         <button class="sm" id="more" title="Or right-click the clip">More options…</button>
+        <button class="sm" id="made" title="Engine, voice, description, accent and settings used for this clip">How this was made</button>
       </div>
       ${(c.takes || []).length ? `<label>Earlier takes</label><div class="takes">${c.takes.map((t, i) => `<div><button class="sm" data-tplay="${i}">▶</button><span class="grow">${new Date(t.at).toLocaleString()} · ${fmtTime(t.duration_ms)}</span><button class="sm" data-trestore="${i}">Use this take</button></div>`).join('')}</div>` : ''}`;
     const v = (s) => $(`#insp ${s}`);
@@ -356,6 +357,7 @@ export async function renderStudio(root, projectId) {
       const r = await api(`/projects/${projectId}/clips`, { body: { after_seq: c.seq, track, text, character_id: track === 'voice' ? c.character_id : null, params: track === 'voice' ? {} : { seconds: track === 'sfx' ? 3 : 10, role: track === 'music' ? 'sting' : undefined } } });
       await reloadClips(); select(r.id);
     }, 'Added; generating audio');
+    v('#made').onclick = (e) => { const r = e.target.getBoundingClientRect(); openMade({ clipId: c.id, x: r.left - 580, y: r.top - 200 }); };
     v('#more').onclick = (e) => { const r = e.target.getBoundingClientRect(); openClipMenu({ clipId: c.id, x: r.left - 470, y: r.top, projectId, onChange: async () => { await reloadClips(); select(c.id); } }); };
     v('#addline').onclick = () => add('voice'); v('#addsfx').onclick = () => add('sfx'); v('#addmus').onclick = () => add('music');
     $('#insp').querySelectorAll('[data-tplay]').forEach((b) => (b.onclick = () => new Audio(media(c.takes[b.dataset.tplay].audio_path)).play()));

@@ -18,10 +18,14 @@
 //   coached_sts    a coached human guide recording per line, converted to each
 //                  character's voice with speech-to-speech (keeps the pronunciation);
 //   phoneme_tts    text-to-speech that obeys IPA phoneme tags (the annotated words);
-//   british_fallback  no engine available can reproduce the reconstruction, so every
-//                  tier gets the British accent closest to it in features, identical
-//                  for every character in the tier (a described accent cannot
-//                  reproduce an accent nobody alive speaks).
+//   described_fallback  no engine available can follow the reconstruction, so every tier
+//                  is described to the voice engine as the closest LIVING accent of the
+//                  same community and region (e.g. older rural Black speakers of central
+//                  Alabama for a Black family in 1924 Alabama), identical for every
+//                  character in the tier. Never an accent of another country or another
+//                  community: an earlier version substituted "the closest British accent",
+//                  which turned a Black Southern family in 1924 into West Midlands English.
+//                  ('british_fallback' in older productions and settings means this.)
 import { q, one, many } from '../db.js';
 import * as gen from '../providers/gen.js';
 import { chunk } from '../sources.js';
@@ -32,13 +36,15 @@ import { isAnnouncer, ANNOUNCER_BRIEF, ANNOUNCER_ACCENT } from './broadcast.js';
 export const METHODS = {
   coached_sts: 'Coached human performance converted with speech-to-speech (most accurate)',
   phoneme_tts: 'Text-to-speech driven by IPA phoneme tags',
-  british_fallback: 'British accent closest to the reconstruction (no engine can yet reproduce it)',
+  described_fallback: 'Closest living accent of the same community and region, described to the voice engine (no engine can follow the reconstruction)',
+  british_fallback: 'Closest living accent of the same community and region, described to the voice engine (no engine can follow the reconstruction)',
 };
 
 const SYSTEM = `You are a historical linguist and dialect coach preparing a stage production. You reconstruct how a play was spoken in its own time and place from written evidence, the way David Crystal reconstructed Shakespeare's Original Pronunciation: every feature chosen is argued from evidence, written down, and applied to every line consistently. No recordings exist from before the 1870s, so every reconstruction is an argument from written evidence; say how strong each argument is. Use web search to check facts and cite what you rely on. Be careful about uncertain identifications: say when they are uncertain.`;
 
 const METHOD_GUIDE = `Method (follow it):
 STEP 1 — Who each character really was. If the work satirises or portrays real people under invented names, identify each from the standard scholarship (name the article or edition, e.g. for Mercy Otis Warren's "The Group": Worthington C. Ford, "Mrs. Warren's 'The Group'", Massachusetts Historical Society Proceedings 62 (1928–29): 15–22; John Adams's 1814 letter to Warren recognised only Hateall, Tromphs, Dupe and Spendall). Mark each identification certain, probable, uncertain or "type" (a character standing for a kind of person). For each real person record birthplace, schooling (e.g. Harvard or not), age at the play's date, time spent in England or abroad, occupation and class. These facts decide the accent: a college-educated provincial grandee avoided the broad rural pronunciations of his servants; a man with London connections might copy London fashions; a tavern keeper carries the broad common speech. Include the narrator (if the author narrates, the author is a real person too). For a play set in another country or antiquity, the speech to reconstruct is the speech of the author's own stage and time (what the author heard in her head), not the setting's.
+Record each character's community: racial or ethnic identity, region and class, as the text, the stage directions, the cast list, the author's own statements or the historical setting establish them (for example Georgia Douglas Johnson's "A Sunday Morning in the South", 1925: Sue, Tom, Bossie, Liza and Matilda are a Black family and their neighbours in the 1924 South; the officers and the "White Girl" are white Southerners). Say "not established" rather than guess. Community decides speech as much as class does: Black and white Southerners of the same town spoke differently, and a play about them must be voiced as they spoke.
 STEP 2 — Pronunciation specification from period evidence. Sources, strongest first:
  - The work's own rhymes (given below): if two words rhymed for the author, they rhymed in the author's pronunciation. Spelling in the edition used may preserve period forms.
  - Period orthoepists and grammarians of that place (for 18th-century New England: Noah Webster, Dissertations on the English Language, 1789, including the pronunciations he disapproved of, which show what people actually said).
@@ -46,7 +52,7 @@ STEP 2 — Pronunciation specification from period evidence. Sources, strongest 
  - Pronouncing dictionaries of the prestige model (for London: John Walker, Critical Pronouncing Dictionary, 1791), for any character who copied it.
  - Dialect atlases recording conservative older speakers (for New England: Hans Kurath, Linguistic Atlas of New England, 1939–43).
 Check each candidate feature against those sources before adopting it. For 1770s Massachusetts the candidates include (check each, do not assume): the TRAP vowel in bath/half/can't/past (flat [æ], the broad [ɑː] came later); post-vocalic r in hard/never (decide one treatment, e.g. weakened but present, apply it to every character the same way, and say why); which/witch kept apart ([ʍ] in which); -ing as [ɪn] (common in the 18th century even among the English upper classes, so not low-class); oi as the vowel of line (join = jine, point = pint; Pope rhymed join/line; check the author's own rhymes); er as ar (certain = sartin, servant = sarvant; educated speakers were giving it up by then: common speech only).
-Decide tiers: a small number of speech tiers (usually 2–3, e.g. educated provincial gentry; London-affected; broad common speech), each with its exact features. Every character in a tier speaks identically; characters are told apart by voice (sex, age, register, timbre, pace), never by giving each a different accent.
+Decide tiers: a small number of speech tiers (usually 2–3, e.g. educated provincial gentry; London-affected; broad common speech; or, where the characters come from different communities, one per community and class), each with its exact features. Every character in a tier speaks identically; characters are told apart by voice (sex, age, register, timbre, pace), never by giving each a different accent.
 STEP 3 (done later, word by word) uses your feature list, so each feature needs a precise rule for which words it affects.
 Delivery: describe the period's theatrical delivery for this kind of text (e.g. 18th-century declamation: formal and rhetorical, verse phrased by its sense, emotion truthful and sustained, never sing-song).`;
 
@@ -69,15 +75,16 @@ const SPEC_SCHEMA = {
       birthplace: { type: 'string' }, schooling: { type: 'string' }, age_at_date: { type: 'string' },
       abroad: { type: 'string', description: 'Time in England or abroad' }, class_occupation: { type: 'string' },
       sex: { type: 'string', enum: ['male', 'female', 'unknown'] },
+      identity: { type: 'string', description: 'Racial or ethnic identity and community as the text or history establishes it, e.g. "African American, rural Alabama, born about 1854"; "white Southern, small-town Georgia"; "not established"' },
       tier: { type: 'string', description: 'id of a tier below' }, tier_reason: { type: 'string' },
-    }, required: ['character', 'real_person', 'confidence', 'evidence', 'birthplace', 'schooling', 'age_at_date', 'abroad', 'class_occupation', 'sex', 'tier', 'tier_reason'] } },
+    }, required: ['character', 'real_person', 'confidence', 'evidence', 'birthplace', 'schooling', 'age_at_date', 'abroad', 'class_occupation', 'sex', 'identity', 'tier', 'tier_reason'] } },
     tiers: { type: 'array', items: { type: 'object', properties: {
       id: { type: 'string', description: 'short id, e.g. gentry' }, label: { type: 'string' },
       reconstruction: { type: 'string', description: 'The reconstructed accent of this tier in 80–150 words: its features by name, rhoticity, key vowels, consonants. For a coach or a phoneme engine.' },
-      fallback_british: { type: 'string', description: 'The present-day British accent closest to this reconstruction in its features, for voice engines that cannot reproduce the reconstruction (e.g. a rhotic West Country accent for rhotic broad speech; a traditional, old-fashioned educated British stage accent for gentry). 30–60 words describing it for a voice designer, including what it must not sound like.' },
-      fallback_reason: { type: 'string', description: 'Which features of the reconstruction this British accent shares, and which it loses' },
-      fallback_tag: { type: 'string', description: 'At most 6 words naming the fallback accent, identical for everyone in the tier, e.g. "refined traditional British accent"' },
-    }, required: ['id', 'label', 'reconstruction', 'fallback_british', 'fallback_reason', 'fallback_tag'] } },
+      fallback_living: { type: 'string', description: 'For voice engines that cannot follow the reconstruction: the present-day accent of the SAME community and region that is closest to it, described in plain words a voice designer understands (who speaks it, where, how old; its sound), 30–60 words, including what it must not sound like. Never an accent of another country or another community. E.g. for a Black family in 1924 rural Alabama: "the Southern speech of older Black speakers from rural central Alabama today ..."; for 1770s Boston gentry: "a conservative older New England accent ...".' },
+      fallback_reason: { type: 'string', description: 'Which features of the reconstruction this living accent shares, and which it loses' },
+      fallback_tag: { type: 'string', description: 'At most 8 words naming the fallback accent with its community and region, identical for everyone in the tier, e.g. "older Black rural Alabama Southern accent"' },
+    }, required: ['id', 'label', 'reconstruction', 'fallback_living', 'fallback_reason', 'fallback_tag'] } },
     features: { type: 'array', items: { type: 'object', properties: {
       id: { type: 'string' }, name: { type: 'string' },
       decision: { type: 'string', enum: ['adopt', 'reject'] },
@@ -110,11 +117,11 @@ export function chooseMethod(settings = {}, spec) {
   const want = settings.accentMethod || 'auto';
   const engine = phonemeSupport(settings.voiceProvider);
   if (want === 'coached_sts') return { method: 'coached_sts', reason: 'Chosen in the production settings: guide recordings by a coached speaker are converted to each character\'s voice.', engine };
-  if (want === 'british_fallback') return { method: 'british_fallback', reason: 'Chosen in the production settings.', engine };
+  if (want === 'british_fallback' || want === 'described_fallback') return { method: 'described_fallback', reason: 'Chosen in the production settings.', engine };
   if ((want === 'phoneme_tts' || want === 'auto') && engine.ipa && spec?.features?.some((f) => f.decision === 'adopt')) {
     return { method: 'phoneme_tts', reason: `${engine.label} obeys IPA phoneme tags, so the annotated words are sent as phonemes.`, engine };
   }
-  return { method: 'british_fallback', reason: `${engine.label} cannot follow a pronunciation specification (${engine.note}). A described accent would come out as whatever the model links to the words (usually a modern accent), so each tier uses the British accent closest to its reconstruction, identical for everyone in the tier, until an engine that obeys phonemes is available or guide recordings are supplied.`, engine };
+  return { method: 'described_fallback', reason: `${engine.label} cannot follow a pronunciation specification (${engine.note}), so each tier is described to it as the closest living accent of the same community and region, identical for everyone in the tier, until an engine that obeys phonemes is available or guide recordings are supplied.`, engine };
 }
 
 // The accent a character is voiced with, from the spec and the chosen method.
@@ -124,13 +131,16 @@ export function accentFor(dialect, name) {
   if (!dialect?.tiers?.length) return null;
   const key = (dialect.cast_key || []).find((c) => c.character.toLowerCase() === String(name || '').toLowerCase());
   const tier = dialect.tiers.find((t) => t.id === key?.tier) || dialect.tiers[0];
-  const fallback = dialect.realization?.method === 'british_fallback';
+  const fallback = ['described_fallback', 'british_fallback'].includes(dialect.realization?.method);
   return {
     tier: tier.id,
     sex: key?.sex,
+    identity: key?.identity && !/not established/i.test(key.identity) ? key.identity : '',
     person: key,
-    description: fallback ? tier.fallback_british : tier.reconstruction,
-    tag: fallback ? tier.fallback_tag : `${tier.label} (period reconstruction)`,
+    // Older productions hold a British substitute (fallback_british); it is never used again:
+    // without a living-accent description, the reconstruction itself is described.
+    description: fallback ? (tier.fallback_living || tier.reconstruction) : tier.reconstruction,
+    tag: fallback ? (tier.fallback_living ? tier.fallback_tag : `${tier.label} (period reconstruction)`) : `${tier.label} (period reconstruction)`,
   };
 }
 
@@ -174,7 +184,7 @@ export async function runDialect({ project, progress, log }) {
     system: 'You turn a historical linguist\'s research notes into a precise, reviewable pronunciation specification for a production.',
     prompt: `Research notes:\n"""${notes.text}"""\n\nSpeaking parts (cast_key must have exactly one entry for each, with these exact names):\n${speakers.map((s) => `- ${s.name}`).join('\n')}\n\nEvery cast_key tier must be the id of a tier you define. Keep the tiers few (2–3). List every candidate feature considered, adopted or rejected, with its evidence.`,
     schema: SPEC_SCHEMA, operation: 'dialect_spec', maxTokens: 48000,
-    fake: () => ({ place_and_date: 'Boston, 1775', summary: 'test', cast_key: speakers.map((s) => ({ character: s.name, real_person: 'test', confidence: 'type', evidence: 'test', birthplace: '', schooling: '', age_at_date: '', abroad: '', class_occupation: '', sex: 'male', tier: 'gentry', tier_reason: 'test' })), tiers: [{ id: 'gentry', label: 'Provincial gentry', reconstruction: 'test', fallback_british: 'refined traditional British accent', fallback_reason: 'test', fallback_tag: 'refined traditional British accent' }], features: [{ id: 'oi', name: 'oi as line', decision: 'adopt', tiers: ['gentry'], rule: 'oi/oy spellings', ipa_period: 'əɪ', ipa_modern: 'ɔɪ', examples: ['join → dʒəɪn'], evidence: [{ source: 'test', detail: 'test' }], confidence: 'moderate', alternatives: '' }], delivery: 'declamation', open_questions: [] }),
+    fake: () => ({ place_and_date: 'Boston, 1775', summary: 'test', cast_key: speakers.map((s) => ({ character: s.name, real_person: 'test', confidence: 'type', evidence: 'test', birthplace: '', schooling: '', age_at_date: '', abroad: '', class_occupation: '', sex: 'male', identity: 'white New England', tier: 'gentry', tier_reason: 'test' })), tiers: [{ id: 'gentry', label: 'Provincial gentry', reconstruction: 'test', fallback_living: 'conservative older New England accent', fallback_reason: 'test', fallback_tag: 'conservative older New England accent' }], features: [{ id: 'oi', name: 'oi as line', decision: 'adopt', tiers: ['gentry'], rule: 'oi/oy spellings', ipa_period: 'əɪ', ipa_modern: 'ɔɪ', examples: ['join → dʒəɪn'], evidence: [{ source: 'test', detail: 'test' }], confidence: 'moderate', alternatives: '' }], delivery: 'declamation', open_questions: [] }),
   });
   const known = new Set(spec.tiers.map((t) => t.id));
   for (const c of spec.cast_key) if (!known.has(c.tier)) c.tier = spec.tiers[0]?.id;
@@ -227,7 +237,7 @@ export function specMarkdown(project, clips = []) {
   for (const c of d.cast_key) out.push(`| ${c.character} | ${c.real_person} | ${c.confidence} | ${c.birthplace} | ${c.schooling} | ${c.age_at_date} | ${c.abroad} | ${c.class_occupation} | ${c.tier} |`);
   out.push('', ...d.cast_key.map((c) => `- **${c.character}:** ${c.evidence} — tier: ${c.tier_reason}`), '');
   out.push('## 2. Speech tiers', '');
-  for (const t of d.tiers) out.push(`### ${t.label} (\`${t.id}\`)`, '', `**Reconstruction:** ${t.reconstruction}`, '', `**British fallback:** ${t.fallback_british}`, '', `**Why this fallback:** ${t.fallback_reason}`, '');
+  for (const t of d.tiers) out.push(`### ${t.label} (\`${t.id}\`)`, '', `**Reconstruction:** ${t.reconstruction}`, '', `**Fallback accent (living, same community):** ${t.fallback_living || t.fallback_british}`, '', `**Why this fallback:** ${t.fallback_reason}`, '');
   out.push('## 3. Features', '');
   for (const f of d.features) {
     out.push(`### ${f.name} — ${f.decision.toUpperCase()}${f.tiers.length ? ` for ${f.tiers.join(', ')}` : ''} (confidence: ${f.confidence})`, '',

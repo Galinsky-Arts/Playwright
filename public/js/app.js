@@ -93,12 +93,12 @@ function stepOptions(k, kind, m, d) {
   const wrap = (html) => `<div class="step-opts">${html}</div>`;
   if (k === 'dialect') return wrap(`<label class="inline">Accent method</label>${sel('accentMethod', [
     { key: 'auto', label: 'Most accurate the voice engine supports (else closest British accent)' },
-    { key: 'british_fallback', label: 'Closest British accent per speech tier' },
+    { key: 'described_fallback', label: 'Closest living accent of the same community, described per speech tier' },
     { key: 'phoneme_tts', label: 'IPA phoneme tags (needs an engine that obeys them)' },
     { key: 'coached_sts', label: 'Coached guide recordings + speech-to-speech (you upload a guide per line)' }], d.accentMethod || 'auto')}
     <label class="inline"><input type="checkbox" id="dialectReview"> Pause for a linguist's review of the specification</label>`);
   if (k === 'cast') return wrap(`<label class="inline">Voice generator</label>${sel('voiceProvider', m.voiceProviders, d.voiceProvider)}
-    <label class="inline">Old-time radio sound in the voice</label><select id="radioVoice" style="width:auto"><option value="announcer" selected>Announcer only — default</option><option value="all">Every character</option><option value="none">None</option></select>
+    <label class="inline">Old-time radio sound in the voice</label><select id="radioVoice" style="width:auto"><option value="none" selected>None: clean voices — default</option><option value="announcer">Announcer only</option><option value="all">Every character</option></select>
     <label class="inline"><input type="checkbox" id="reuse" checked> Reuse voices already in the character bank</label>`);
   if (k === 'voicecheck') return wrap('<span class="tiny muted">Listener: Google Gemini (hears each voice sample)</span>');
   if (k === 'perform') return wrap(`<label class="inline">Performance</label><select id="intensity" style="width:auto">${['auto', 'restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${x === 'auto' ? 'selected' : ''} value="${x}">${x === 'auto' ? 'From my description' : x}</option>`).join('')}</select>`);
@@ -226,7 +226,7 @@ async function renderHome() {
         music: v('music') ? v('music').checked : d.music, musicFromBrief: false,
         reuseBankVoices: v('reuse').checked, email,
         ...(v('accentMethod') ? { accentMethod: v('accentMethod').value, dialectReview: v('dialectReview').checked } : {}),
-        radioVoice: v('radioVoice')?.value || 'announcer', company: v('company').value.trim(),
+        radioVoice: v('radioVoice')?.value || 'none', company: v('company').value.trim(),
         sponsors: v('sponsors').value.split('\n').map((x) => x.trim()).filter(Boolean),
       };
       if (v('sfx')) { settings.sfx = v('sfx').checked; settings.sfxFromBrief = false; settings.sfxProvider = v('sfxProvider').value; settings.sfxFallback = v('sfxFallback').value; }
@@ -413,7 +413,7 @@ function renderDetail(el, key, d, m, reload) {
       <div class="card"><b class="small">Voiced by:</b> <span class="small">${esc(x.realization?.label || '')}</span><div class="tiny muted">${esc(x.realization?.reason || '')}</div></div>
       <label>Cast key and speech tiers</label>
       <table class="small"><tr><th>Character</th><th>Real person</th><th>Tier</th></tr>${(x.cast_key || []).map((c) => `<tr><td>${esc(c.character)}</td><td>${esc(c.real_person)} <span class="tiny muted">(${esc(c.confidence)})</span></td><td>${esc(c.tier)}</td></tr>`).join('')}</table>
-      ${(x.tiers || []).map((t) => `<details><summary>${esc(t.label)}</summary><p class="small"><b>Reconstruction:</b> ${esc(t.reconstruction)}</p><p class="small"><b>British fallback:</b> ${esc(t.fallback_british)} <span class="muted">${esc(t.fallback_reason)}</span></p></details>`).join('')}
+      ${(x.tiers || []).map((t) => `<details><summary>${esc(t.label)}</summary><p class="small"><b>Reconstruction:</b> ${esc(t.reconstruction)}</p><p class="small"><b>Fallback accent:</b> ${esc(t.fallback_living || t.fallback_british)} <span class="muted">${esc(t.fallback_reason)}</span></p></details>`).join('')}
       <details><summary>${(x.features || []).filter((f) => f.decision === 'adopt').length} of ${(x.features || []).length} features adopted</summary><ul class="small">${(x.features || []).map((f) => `<li><b>${esc(f.name)}</b> — ${esc(f.decision)}${f.tiers?.length ? ` (${esc(f.tiers.join(', '))})` : ''}, ${esc(f.confidence)}: /${esc(f.ipa_modern)}/ → [${esc(f.ipa_period)}]</li>`).join('')}</ul></details>
       <p class="small">${x.annotation?.words || 0} words annotated in IPA across ${x.annotation?.lines || 0} of ${x.annotation?.of || 0} speeches. <a href="/api/projects/${pid}/dialect.md" target="_blank">Open the full specification and annotated script</a> (send it to a historical linguist with sample lines).</p>
       <label>Linguist review</label>
