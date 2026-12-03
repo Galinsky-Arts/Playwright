@@ -18,7 +18,7 @@ export const STEP_DEFS = {
   write: { label: 'Write it', help: 'Writes the new play or book by following the chosen playwright\'s method from the Method Archive: its planning stages in order, an outline, each scene or chapter drafted, then revised against the method\'s checklist. A moral from the Moral Bank is drawn on only if one genuinely fits the work.' },
   source: { label: 'Find the text', help: 'Searches Project Gutenberg, Wikisource and the Internet Archive and downloads the best edition. You can paste or upload your own text.' },
   research: { label: 'Research', help: 'Researches the work, its period, its characters, how each should sound, and period-correct music and sound.' },
-  dialect: { label: 'Speech & dialect', help: 'Research sub-step, before casting: identifies the real person behind each character (birthplace, schooling, age, time in England, class), writes a pronunciation specification argued from period evidence (the play\'s own rhymes, period grammarians, misspellings, pronouncing dictionaries, dialect atlases), annotates every affected word in IPA, and decides how the accent is voiced: coached guide recordings converted by speech-to-speech, phoneme-tagged speech, or, when no engine can follow the specification, the closest British accent, identical for everyone in a speech tier.' },
+  dialect: { label: 'Speech & dialect', help: 'Research sub-step, before casting: identifies the real person behind each character (birthplace, schooling, age, time in England, class), writes a pronunciation specification argued from period evidence (the play\'s own rhymes, period grammarians, misspellings, pronouncing dictionaries, dialect atlases), annotates every affected word in IPA, and decides how the accent is voiced: coached guide recordings converted by speech-to-speech, phoneme-tagged speech, or, when no engine can follow the specification, the closest living accent of the same community and region, described to the engine and identical for everyone in a speech tier.' },
   adapt: { label: 'Adapt the script', help: 'Turns the text into a performance script with lines, delivery notes, sound effects and music cues, and applies your edits.' },
   cast: { label: 'Cast the voices', help: 'Reuses voices from your character bank, or designs a new voice for each character and saves it to the bank.' },
   voicecheck: { label: 'Check the voices', help: 'Listens to every voice just cast and compares it with who the character really is: sex, age, accent and temperament (so a bold young soldier never comes out as a child). A wrong voice is redesigned with the correction stated; one still wrong after two redesigns is flagged for you.' },
@@ -59,16 +59,17 @@ export function defaultSettings(kind) {
     email: config.defaultEmail,
     lineGapMs: kind === 'audiobook' ? 600 : 350,
     // How the period accent is voiced (see src/pipeline/dialect.js): auto picks the most
-    // accurate method the voice engine supports, else the closest British accent.
+    // accurate method the voice engine supports, else the closest living accent of the same community, described.
     accentMethod: 'auto',
     // Who does the writing and research: 'anthropic' (paid per call, runs straight through)
     // or 'chatgpt' (your ChatGPT Business agent, through the MCP endpoint; see src/mcp.js).
     llmProvider: process.env.DEFAULT_LLM_PROVIDER === 'chatgpt' ? 'chatgpt' : 'anthropic',
     // No post-processing: clips are mixed exactly as generated (each studio row panned).
-    // The golden-age radio sound is designed into the voices instead: the announcer by
-    // default ('announcer'), or every character ('all'), or none ('none').
+    // Voices are clean by default ('none'); an old-time radio sound can be designed into
+    // the announcer's voice ('announcer') or every voice ('all'), but it sounds like a poor
+    // recording, so it is off unless asked for.
     postProcessing: false,
-    radioVoice: 'announcer',
+    radioVoice: 'none',
     // The broadcast frame: the announcer opens and closes with the company and sponsors.
     company: DEFAULT_COMPANY,
     sponsors: DEFAULT_SPONSORS,
@@ -343,9 +344,9 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     const plan = await gen.structured({
       system: 'You are the casting director of a radio drama company. A listener has only the voice to tell characters apart, so every voice must be unmistakably different from every other by its VOICE: sex where the text allows it, age, pitch register (bass, baritone, tenor, alto, soprano), timbre (gravelly, reedy, velvety, nasal, breathy, bright), weight and pace. Never use accent to tell characters apart: the accent of each character is fixed by the production\'s dialect specification and is given to you; do not change or embellish it. Never describe a rhythm, metre, cadence or pitch pattern (no "measured", "lilting", "sing-song", "rising and falling"): the speech melody must follow the sense of the words like a fine stage actor\'s.',
       prompt: `Work: "${work}". Period and place: ${research.period || ''}.\n` +
-        `Characters who need a voice now (each with the accent the specification fixes):\n${planned.map((x) => { const pr = profiles.get(String(x.name || '').toLowerCase()) || {}; const a = accentFor(dialect, x.name); return `- ${x.name} (${x.n} speeches): ${[pr.description, a?.person?.real_person && `really ${a.person.real_person}, age ${a.person.age_at_date}`, (a?.sex && a.sex !== 'unknown' ? a.sex : pr.gender), pr.age, pr.dramatic_voice && `temperament: ${pr.dramatic_voice}`].filter(Boolean).join('; ')}. ACCENT (fixed): ${a?.description || research.era_accent || 'as the period requires'}`; }).join('\n')}\n` +
+        `Characters who need a voice now (each with who they are and the accent the specification fixes):\n${planned.map((x) => { const pr = profiles.get(String(x.name || '').toLowerCase()) || {}; const a = accentFor(dialect, x.name); const who = a?.identity || (pr.identity && !/not established/i.test(pr.identity) ? pr.identity : ''); return `- ${x.name} (${x.n} speeches): ${[who && `WHO: ${who}`, pr.description, a?.person?.real_person && `really ${a.person.real_person}, age ${a.person.age_at_date}`, (a?.sex && a.sex !== 'unknown' ? a.sex : pr.gender), pr.age, pr.dramatic_voice && `temperament: ${pr.dramatic_voice}`].filter(Boolean).join('; ')}. ACCENT (fixed): ${a?.description || research.era_accent || 'as the period requires'}`; }).join('\n')}\n` +
         `${existing.size ? `Voices already cast in this play (stay clearly different from these):\n${[...existing.values()].filter((c) => c.voice_id).map((c) => `- ${c.name}: ${(c.voice_brief || c.voice_description || '').slice(0, 300)}`).join('\n')}\n` : ''}` +
-        `For each character who needs a voice give voice_brief: 3–4 sentences for a voice designer, beginning "An adult man of about N" / "An adult woman of about N" (or "A boy of about N" only if the character truly is a child), with the age in years. Never use "young", "youthful" or "boyish" alone: a voice designer hears a child; write "a man of about 24, full adult voice". Then register, timbre, weight, pace, and how the voice carries emotion (it must be able to act: anger, contempt, fear, grief, triumph). Do not mention accent or rhythm in it.`,
+        `For each character who needs a voice give voice_brief: 3–4 sentences for a voice designer, beginning with who they are, their sex and their age in years, e.g. "An African American woman of about 70 from rural Alabama", "A white Southern man of about 46", "An adult man of about 50" (or "A boy of about N" only if the character truly is a child). State the racial or ethnic identity and community whenever WHO gives it: a voice designer that is not told defaults to a voice that is wrong for the character. Leave it out only where WHO is not given. Never use "young", "youthful" or "boyish" alone: a voice designer hears a child; write "a man of about 24, full adult voice". Then register, timbre, weight, pace, and how the voice carries emotion (it must be able to act: anger, contempt, fear, grief, triumph). Do not mention accent or rhythm in it.`,
       schema: { type: 'object', properties: { voices: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, voice_brief: { type: 'string' } }, required: ['name', 'voice_brief'] } } }, required: ['voices'] },
       operation: 'cast_plan', maxTokens: 32000,
       fake: () => ({ voices: planned.map((x, k) => ({ name: x.name, voice_brief: `Test voice ${k}` })) }),
@@ -353,7 +354,8 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     for (const v of plan.voices || []) {
       const key = String(v.name).toLowerCase();
       const a = accentFor(dialect, v.name);
-      profiles.set(key, { ...(profiles.get(key) || { name: v.name }), voice_brief: `${v.voice_brief}\nAccent: ${a?.description || research.era_accent || ''}`, accent_tag: a?.tag || '' });
+      const prev = profiles.get(key) || { name: v.name };
+      profiles.set(key, { ...prev, identity: a?.identity || prev.identity || '', voice_brief: `${v.voice_brief}\nAccent: ${a?.description || research.era_accent || ''}`, accent_tag: a?.tag || '' });
     }
   }
   let reused = 0, designed = 0;
@@ -446,7 +448,9 @@ STEP_DEFS.voicecheck.run = async ({ project, progress, log }) => {
     if (ch.performance?.voice_check?.voice_id === voiceId && ch.performance.voice_check.matches) { ok++; continue; }
     for (let attempt = 0; ; attempt++) {
       if (!samplePath) { unchecked.push(ch.name); break; }
+      const identity = a?.identity || (prof.identity && !/not established/i.test(prof.identity) ? prof.identity : '');
       const intended = [`Name: ${ch.name}${isNarrator ? ' (narrator)' : ''}`, `Who: ${ch.description || prof.description || ''}`,
+        identity ? `Identity and community: ${identity}` : '', a?.description ? `Accent intended (the real one, for this community and region): ${a.description}` : '',
         a?.person ? `Really: ${a.person.real_person}, age ${a.person.age_at_date}, ${a.person.sex}` : '', `Sex: ${a?.sex || prof.gender || 'as the description implies'}; age: ${prof.age || a?.person?.age_at_date || 'as the description implies'}`,
         `Voice and accent wanted: ${brief}`].filter(Boolean).join('\n');
       let verdict;
