@@ -293,18 +293,46 @@ def blend(job):
                  "reached": worst <= threshold}
 
 
-# Each model makes about 30-40 seconds at most per request, so a long line (a narrator's
-# paragraph) is spoken sentence by sentence and joined with short pauses.
-def pieces(text, size=300):
+# Each model makes about 30-40 seconds at most per request, and drifts, mumbles or leaves
+# silence well before that, so a long line (a narrator's paragraph, a long verse sentence) is
+# spoken in pieces of about 200 characters, joined with short pauses. A sentence longer than
+# that is split at its clauses (commas, dashes), and a clause longer still at its words: a
+# 600-character verse sentence sent whole gave a gap and a garbled stretch in The Defeat.
+def _split_long(sent, size):
+    import re
+    if len(sent) <= size:
+        return [sent]
+    out, cur = [], ""
+    for part in re.findall(r"[^,\u2014\u2013]+[,\u2014\u2013]+\s*|[^,\u2014\u2013]+$", sent) or [sent]:
+        if len(part) > size:
+            if cur.strip():
+                out.append(cur); cur = ""
+            words, w = part.split(" "), ""
+            for word in words:
+                if len(w) + len(word) + 1 > size and w:
+                    out.append(w + " "); w = ""
+                w += word + " "
+            out.append(w)
+            continue
+        if len(cur) + len(part) > size and cur:
+            out.append(cur); cur = ""
+        cur += part
+    if cur.strip():
+        out.append(cur)
+    return out
+
+
+def pieces(text, size=200):
     import re
     out, cur = [], ""
     for sent in re.findall(r"[^.!?;:]+[.!?;:]+[\"')\]]*\s*|[^.!?;:]+$", text) or [text]:
-        if len(cur) + len(sent) > size and cur:
-            out.append(cur.strip()); cur = ""
-        cur += sent
+        for bit in _split_long(sent, size):
+            if len(cur) + len(bit) > size and cur:
+                out.append(cur.strip()); cur = ""
+            cur += bit
     if cur.strip():
         out.append(cur.strip())
-    return out or [text]
+    return [p for p in out if p] or [text]
 
 
 def speak_line(engine, voice, line):

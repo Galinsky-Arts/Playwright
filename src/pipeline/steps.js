@@ -585,11 +585,18 @@ async function designWithFallbacks(provider, { name, work, brief, prof, isNarrat
   const label = `${name} (${work})`.slice(0, 80);
   try { return await gen.designVoice(provider, { name: label, description: brief, previewText }); }
   catch (e) {
-    if (!/content|policy|flagged|moderat|422|400/i.test(e.message)) throw e;
-    await log(`The voice description for ${name} was refused by the provider's content filter; retrying with a plain description.`, 'warn');
+    // Only a real refusal of the description gets the plainer retry. Anything else (a
+    // rejected request, a length limit, a network error) is a fault to fix, not a reason to
+    // cast a voice with no accent or identity, so it stops casting with the real error.
+    if (!/content|policy|flagged|moderat|unsafe|safety|inappropriate/i.test(e.message) || /string_too_long|at most \d+ characters/i.test(e.message)) throw e;
+    await log(`The voice description for ${name} was refused by the provider's content filter (${e.message.slice(0, 200)}); retrying with a description of only the sound of the voice.`, 'warn');
   }
-  const plain = `A ${prof.age || 'mature'} ${prof.gender || ''} voice, clear and expressive, with a theatrical, resonant delivery suited to classic radio drama. ${isNarrator ? 'Authoritative announcer.' : ''}`.replace(/\s+/g, ' ');
-  try { return await gen.designVoice(provider, { name: label, description: plain, previewText: 'Good evening. Listen closely, for I have a great deal to tell you.' }); }
+  // The retry leaves out the character's deeds but keeps who they are and how they sound:
+  // sex, age, identity and community, and the accent.
+  const accent = (String(brief).match(/Accent(?: and era[^:]*)?:[^]*?(?:\.\s|$)(?:[^.]*\.){0,2}/) || [''])[0].trim();
+  const who = prof.identity && !/not established/i.test(prof.identity) ? `${prof.identity}.` : '';
+  const plain = `A ${prof.age || 'mature'} ${prof.gender || ''} voice. ${who} ${accent} ${isNarrator ? 'A warm, authoritative narrator.' : 'Clear and expressive, with real feeling.'} Dry, clean studio recording with no reverb or background noise.`.replace(/\s+/g, ' ').trim();
+  try { return await gen.designVoice(provider, { name: label, description: plain, previewText }); }
   catch (e) { await log(`Plain description for ${name} failed too (${e.message.slice(0, 120)}); using a stock voice.`, 'warn'); }
   if (provider !== 'fal_elevenlabs') throw new Error(`no voice could be designed for ${name}`);
   const pool = /female|woman|lady|girl/i.test(`${prof.gender} ${name}`) ? STOCK.female : STOCK.male;

@@ -129,19 +129,32 @@ const splitPassage = (text, max = 600) => {
   if (cur.trim()) out.push(cur.trim());
   return out;
 };
-async function fishDesignLong(name, description, passage) {
-  // First try: the whole passage in one design request, so the whole reference is one voice.
-  try {
-    const wav = await fishDesignOnce(description, passage);
-    const id = await fishCreateModel(name, description, [{ buffer: wav, filename: 'reference.wav' }], passage);
-    return { providerVoiceId: id, sample: wav, sampleExt: 'wav' };
-  } catch (e) {
-    if (!/\b(400|413|422)\b|too long|length|exceed/i.test(e.message)) throw e;
+// Fish voice design reads at most 150 characters (longer text is refused with HTTP 422
+// "string_too_long"), so the voice is designed on an opening of 150 characters or less,
+// cut at a sentence or phrase boundary; that voice then reads the rest of the passage.
+const DESIGN_MAX = 150;
+export function designOpening(text, max = DESIGN_MAX) {
+  const t = String(text).replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return [t, ''];
+  const head = t.slice(0, max + 1);
+  // Prefer the end of a sentence, then a clause, then a word, as late as possible but at least a third in.
+  for (const re of [/[.!?]["')\]]*\s/g, /[,;:\u2014-]\s/g, /\s/g]) {
+    let cut = -1; let m;
+    while ((m = re.exec(head))) if (m.index + m[0].length - 1 <= max) cut = m.index + m[0].length;
+    if (cut >= max / 3) return [t.slice(0, cut).trim(), t.slice(cut).trim()];
   }
-  // The design request is limited in length: design the voice on the opening, then
-  // have that voice read the rest at low variation, and build the final voice from
-  // the whole recording.
-  const parts = splitPassage(passage);
+  return [t.slice(0, max).trim(), t.slice(max).trim()];
+}
+async function fishDesignLong(name, description, passage) {
+  const [opening, rest] = designOpening(passage);
+  if (!rest) {
+    const wav = await fishDesignOnce(description, opening);
+    const id = await fishCreateModel(name, description, [{ buffer: wav, filename: 'reference.wav' }], opening);
+    return { providerVoiceId: id, sample: wav, sampleExt: 'wav' };
+  }
+  // Design the voice on the opening, then have that voice read the rest at low variation,
+  // and build the final voice from the whole recording.
+  const parts = [opening, ...splitPassage(rest)];
   const first = await fishDesignOnce(description, parts[0]);
   const seedId = await fishCreateModel(`${name} (seed)`, description, [{ buffer: first, filename: 'seed.wav' }], parts[0]);
   const { run } = await import('../audio.js');
