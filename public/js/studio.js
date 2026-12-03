@@ -62,6 +62,17 @@ export async function renderStudio(root, projectId) {
   const tl = $('#tl'), inner = $('#inner');
 
   // ------------------------------------------------------------ playback
+  // iPhone and iPad mute Web Audio when the ring/silent switch is on. Mark this page's
+  // audio as media playback (iOS 17+), and on older iOS start a silent <audio> element on
+  // the first press of Play, which moves the page into the same playback category.
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* not supported */ }
+  let unlocked = false;
+  const unlockIOS = () => {
+    if (unlocked) return; unlocked = true;
+    const a = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
+    a.setAttribute('playsinline', ''); a.loop = true; a.volume = 0.01;
+    a.play().catch(() => {});
+  };
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
   // Each row has its own volume, pan, mute and solo; every clip plays through its row
   // (the final mix uses the same pan and volume).
@@ -114,6 +125,7 @@ export async function renderStudio(root, projectId) {
     }));
   }
   async function play() {
+    unlockIOS();
     if (ctx.state === 'suspended') await ctx.resume();
     playing = { t0: ctx.currentTime + 0.25, from: playhead, sources: [], scheduled: new Set() };
     $('#play').textContent = '❚❚ Pause';
