@@ -242,7 +242,7 @@ export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, rese
   // Who the character is (racial or ethnic identity and community, where established) comes
   // first if the brief does not already say it: without it a voice designer defaults to
   // whatever voice it thinks typical, and a Black family was voiced as white English speakers.
-  const who = prof.identity && !/not established/i.test(prof.identity) && !base.toLowerCase().includes(String(prof.identity).split(/[,;]/)[0].trim().toLowerCase()) ? `Who they are: ${prof.identity}. ` : '';
+  const who = prof.identity && !/not established/i.test(prof.identity) && !base.toLowerCase().includes(String(prof.identity).split(/[,;]/)[0].trim().toLowerCase()) ? `Who they are: ${String(prof.identity).replace(/[.\s]+$/, '')}. ` : '';
   // An old-time radio sound designed into a voice comes out as a dull, narrow, noisy
   // recording, so voices are clean by default; settings.radioVoice can still ask for it
   // ('announcer' or 'all').
