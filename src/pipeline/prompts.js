@@ -252,6 +252,7 @@ export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, rese
   const style = kind === 'audiobook' ? 'Warm, clear, steady audiobook narration with excellent diction.'
     : authorNarrator ? `${name} in person, the author, introducing and guiding the listener through their own work like the host of a golden-age radio drama: close to the microphone, intimate, warm and poised, with an expert actor's command of the words.`
     : announcer ? ''
+    : isNarrator && research.docudrama ? 'The narrator of a serious investigative radio documentary: grave, compelling, close to the microphone, measured and utterly credible, with crisp diction; restrained, never melodramatic, letting the facts carry the horror.'
     : isNarrator ? 'A classic golden-age radio-drama narrator: resonant, warm, intimate, crisp diction.'
     : `${acting}${spec ? '' : ` ${prof.dramatic_voice || intensityNote(intensity)}`}`;
   // The character's own voice and accent come first, so the limit never cuts them.

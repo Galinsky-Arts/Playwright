@@ -21,7 +21,7 @@ import { current } from '../costs.js';
 import { conform } from './conform.js';
 import { stepEvent } from '../pipeline/stepevents.js';
 
-export const CHATGPT_STEPS = new Set(['brief', 'source', 'research', 'dialect', 'adapt', 'cast', 'write']);
+export const CHATGPT_STEPS = new Set(['brief', 'source', 'research', 'dialect', 'adapt', 'cast', 'write', 'find', 'digest', 'script', 'factcheck']);
 
 export class WaitingForChatGPT extends Error {
   constructor(task) {

@@ -1,6 +1,6 @@
 # Playwright
 
-Makes **audiobooks** and **full-cast radio plays** in the style of golden-age radio drama, from a one-line request or step by step.
+Makes **audiobooks**, **full-cast radio plays** in the style of golden-age radio drama, and **docudramas from the public record**, from a one-line request or step by step.
 
 Pipeline (each step can be **Auto** or **Manual**; Manual pauses for you to review and edit):
 
@@ -14,6 +14,19 @@ Pipeline (each step can be **Auto** or **Manual**; Manual pauses for you to revi
 10. **Deliver**: emails the MP3 (or a download link if it is too large) plus a link to the studio.
 
 The **studio** is a multitrack timeline. Click any clip to change its words or direction and re-record it, restore earlier takes, add or remove lines, effects and music, drag clips to move them, then export and email again.
+
+## Docudramas from the public record
+
+Choose **Docudrama from the record** on the new-production form to turn long, dry records (a 550-page report, declassified cables, court filings, a PAM case file) into a radio documentary: a narrator carrying the facts, the documents read aloud in their own words, and scenes reconstructed only from what the record says happened, with music and sound effects. Ask in plain words, e.g. *"Search PAM for a musician who was murdered by Iran for protesting for his rights"*, and/or attach the documents (PDFs of any length; scanned pages are transcribed) or links.
+
+1. **Understand the request**: the focus, the PAM searches, the length (default 30 minutes).
+2. **Find the record**: searches PAM, picks the matching record, reads its dossier and downloads the primary documents PAM holds as evidence; adds your files and links. If PAM has nothing, it finds the primary documents on the web.
+3. **Read the documents**: every page, in parts: facts with page numbers, exact quotations (each checked word for word against the document; any not found is dropped), people, dramatisable moments. Then a story bible: chronology, what the record does not say, and a scene outline sized to the length.
+4. **Research**: context, and how each real person sounds (origin, native language, age).
+5. **Write the docudrama**: every spoken line is marked as stating the record, quoting it verbatim, or reconstructing a scene, and cites its facts.
+6. **Check every fact**: quotations re-checked against the documents' own text; every other line checked against the facts; anything unsupported is corrected or cut (the report is on the step). Then cast, perform, effects, music, mix and deliver as for a radio play.
+
+PAM access needs, on the server: `PAM_SITE_KEY` (the site key PAM's owner issued to Playwright, sent as `x-site-key`) and `PAM_LOGIN` + `PAM_PASSWORD` (a read-only PAM user). Optional: `PAM_URL`, `PAM_PURPOSES`. Scanned PDF pages are transcribed with `OCR_MODEL` (default: `LLM_MODEL`). See `src/pam.js` and `src/pipeline/docudrama.js`.
 
 ## Providers
 

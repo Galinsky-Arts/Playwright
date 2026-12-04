@@ -39,7 +39,7 @@ export function frame(project) {
   const title = b.title || project.title || 'tonight\'s play';
   const author = b.author && !/unknown|anonymous|original/i.test(b.author) ? b.author : '';
   const by = author ? `, ${project.kind === 'audiobook' ? 'by' : 'a play by'} ${author}` : '';
-  const kind = '';
+  const kind = s.mode === 'docudrama' ? ', a documentary drama from the public record' : '';
   const sponsorText = sponsors.length
     ? ` Our program is brought to you by ${sponsors.map((x, i) => `${i ? 'And by ' : ''}${x.replace(/[.!]\s*$/, '')}.`).join(' ')}`
     : '';

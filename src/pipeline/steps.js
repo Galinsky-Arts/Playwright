@@ -13,6 +13,7 @@ import { deliver } from './deliver.js';
 import * as P from './prompts.js';
 import { writeWork } from '../methods.js';
 import { runDialect, accentFor } from './dialect.js';
+import * as Docu from './docudrama.js';
 import { withFrame, isAnnouncer, ANNOUNCER, ANNOUNCER_BRIEF, ANNOUNCER_ACCENT, DEFAULT_COMPANY, DEFAULT_SPONSORS } from './broadcast.js';
 
 export const STEP_DEFS = {
@@ -30,10 +31,16 @@ export const STEP_DEFS = {
   mix: { label: 'Mix', help: 'Places every clip on the timeline exactly as generated, each at its studio row\'s pan and volume. No post-processing.' },
   master: { label: 'Export', help: 'Encodes the finished file. No mastering or other post-processing.' },
   deliver: { label: 'Deliver', help: 'Emails you the finished file and a link to the studio.' },
+  // Docudramas (mode "docudrama"): radio documentaries dramatised from the public record.
+  find: { label: 'Find the record', help: 'Searches PAM for the case you described, chooses the matching record, and downloads the primary documents it cites (reports, declassified cables, court filings), with any links and files you add. Scanned PDF pages are transcribed. If PAM has nothing, it looks for the primary documents on the web.' },
+  digest: { label: 'Read the documents', help: 'Reads every page of every document (a 550-page report in parts) and extracts the record: facts with page numbers, exact quotations (each checked word for word against the document), the people, and the moments described closely enough to dramatise. Then builds the story bible: chronology, people, and a scene outline sized to the programme\'s length.' },
+  script: { label: 'Write the docudrama', help: 'Writes the programme scene by scene: a narrator carrying the facts, the documents read aloud in their own words, and dramatised scenes reconstructed only from what the record says happened, with music and sound effects. Every spoken line cites the facts it rests on.' },
+  factcheck: { label: 'Check every fact', help: 'Checks every quotation word for word against the documents, and every spoken line against the extracted facts; anything the record does not support is corrected or cut. The checked script then goes to the timeline.' },
 };
 
 // mode "write": an original work written with a method, instead of finding an existing text.
 export const stepsFor = (kind, mode = 'adapt') => {
+  if (mode === 'docudrama') return ['brief', 'find', 'digest', 'research', 'script', 'factcheck', 'cast', 'voicecheck', 'perform', 'sfx', 'music', 'mix', 'master', 'deliver'];
   const front = mode === 'write' ? ['brief', 'research', 'write'] : ['brief', 'source', 'research'];
   return kind === 'audiobook'
     ? [...front, 'adapt', 'cast', 'voicecheck', 'perform', 'music', 'mix', 'master', 'deliver']
@@ -85,7 +92,8 @@ const save = (id, col, val) => q(`UPDATE projects SET ${col}=$2, updated_at=now(
 const reload = (id) => one('SELECT * FROM projects WHERE id=$1', [id]);
 
 // ---------------------------------------------------------------- brief
-STEP_DEFS.brief.run = async ({ project }) => {
+STEP_DEFS.brief.run = async ({ project, ...ctx }) => {
+  if (Docu.isDocudrama(project)) return Docu.docuBrief({ project, ...ctx });
   const brief = await gen.structured({
     system: P.BRIEF_SYSTEM,
     prompt: P.briefPrompt(project),
@@ -143,6 +151,7 @@ STEP_DEFS.source.run = async ({ project, progress, log }) => {
 
 // ---------------------------------------------------------------- research
 STEP_DEFS.research.run = async ({ project, progress, log }) => {
+  if (Docu.isDocudrama(project)) return Docu.docuResearch({ project, progress, log });
   // The user's own research sources (PAM records, articles) are read first and lead the research.
   const supplied = [], problems = [];
   const list = parseSourceList(project.settings?.researchSources);
@@ -176,6 +185,12 @@ STEP_DEFS.research.run = async ({ project, progress, log }) => {
   await save(project.id, 'research', { ...r, notes_for_user: [...problems, ...(r.notes_for_user || [])], raw: notes.text, sources, provided_text });
   return { message: `${r.characters.length} characters profiled; ${notes.sources.length} sources found${list.length ? `; ${supplied.filter((x) => !x.error).length} of ${list.length} of your sources read` : ''}` };
 };
+
+// ---------------------------------------------------------------- docudrama
+STEP_DEFS.find.run = (ctx) => Docu.find(ctx);
+STEP_DEFS.digest.run = (ctx) => Docu.digest(ctx);
+STEP_DEFS.script.run = (ctx) => Docu.script(ctx);
+STEP_DEFS.factcheck.run = (ctx) => Docu.factcheck(ctx, writeCues);
 
 // ---------------------------------------------------------------- dialect
 STEP_DEFS.dialect.run = (ctx) => runDialect(ctx);
@@ -291,7 +306,7 @@ export function mergeSpeeches(cues) {
   return out;
 }
 
-async function writeCues(project, rawCues) {
+export async function writeCues(project, rawCues) {
   // No music under dialogue unless the production asks for underscore.
   const cues = mergeSpeeches(withFrame(rawCues, project)).filter((c) => !(c.type === 'music' && c.role === 'bed' && !project.settings?.musicBeds));
   const narrator = P.narratorName(project);
@@ -314,6 +329,8 @@ async function writeCues(project, rawCues) {
       pause_before_ms: c.pause_before_ms, pause_after_ms: c.pause_after_ms, speed: c.speed, pitch: c.pitch, overlap_prev: c.overlap_prev,
       // Acoustic space: the scene's room, unless this voice is somewhere else (a god above, a voice below).
       space: sceneSpace || undefined, space_override: c.type !== 'scene' && c.space && c.space !== sceneSpace ? c.space : undefined,
+      // Docudramas: what each spoken line rests on (the record, a verbatim quotation, a reconstruction).
+      basis: c.basis || undefined, facts: c.facts?.length ? c.facts : undefined, citation: c.citation || undefined,
     };
     await q(`INSERT INTO clips (project_id, seq, scene, scene_title, track, kind, text, direction, emotion, params)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,

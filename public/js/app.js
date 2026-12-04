@@ -157,23 +157,27 @@ async function renderHome() {
   };
   const methods = await api('/methods').catch(() => []);
   const draw = () => {
-    const order = (mode === 'write' ? m.stepOrderWrite : m.stepOrder)[kind], d = m.defaults[kind];
+    const docu = mode === 'docudrama';
+    const order = (docu ? m.stepOrderDocudrama : mode === 'write' ? m.stepOrderWrite : m.stepOrder)[docu ? 'radio_play' : kind], d = m.defaults[docu ? 'radio_play' : kind];
     const ready = methods.filter((x) => x.status === 'ready');
     app.innerHTML = `
     <div class="card">
       <h1>New production</h1>
-      <label>Title (optional — ${mode === 'write' ? 'one is chosen while writing' : 'found automatically'})</label><input id="title">
-      <div class="kind-pick" style="margin-top:10px">
+      <label>Title (optional — ${mode === 'adapt' ? 'found automatically' : 'one is chosen while writing'})</label><input id="title">
+      <div class="kind-pick" style="margin-top:10px;${docu ? 'display:none' : ''}">
         <button data-kind="radio_play" class="${kind === 'radio_play' ? 'on' : ''}"><b>Radio play</b><span class="small muted">Full cast, dramatic performance, music and sound effects, like the golden age of radio.</span></button>
         <button data-kind="audiobook" class="${kind === 'audiobook' ? 'on' : ''}"><b>Audiobook</b><span class="small muted">A narrator whose voice suits the book's genre, read chapter by chapter.</span></button>
       </div>
-      <div class="seg" style="margin-bottom:10px"><button data-mode="adapt" class="${mode === 'adapt' ? 'on' : ''}">Adapt an existing work</button><button data-mode="write" class="${mode === 'write' ? 'on' : ''}">Write something new</button></div>
-      <label>${mode === 'write' ? `What should we write? Describe the ${kind === 'audiobook' ? 'book' : 'play'}: subject, characters, period, tone.` : 'What should we make? Say what to change and how it should feel.'}</label>
-      <textarea id="prompt" class="prompt" placeholder="${mode === 'write' ? 'e.g. A radio play about Mercy Otis Warren writing The Group by candlelight while British soldiers patrol Plymouth, 1775. Furious, funny, defiant.' : kind === 'radio_play'
+      <div class="seg" style="margin-bottom:10px"><button data-mode="adapt" class="${mode === 'adapt' ? 'on' : ''}">Adapt an existing work</button><button data-mode="write" class="${mode === 'write' ? 'on' : ''}">Write something new</button><button data-mode="docudrama" class="${docu ? 'on' : ''}">Docudrama from the record</button></div>
+      ${docu ? '<p class="small muted" style="margin:0 0 8px">An audio documentary dramatised from the public record: a narrator, the documents read in their own words, and scenes reconstructed only from what the record says happened, with music and sound effects. Every fact is checked against the documents before anything is recorded.</p>' : ''}
+      <label>${docu ? 'What should it be about? Ask for a PAM search, or name the documents.' : mode === 'write' ? `What should we write? Describe the ${kind === 'audiobook' ? 'book' : 'play'}: subject, characters, period, tone.` : 'What should we make? Say what to change and how it should feel.'}</label>
+      <textarea id="prompt" class="prompt" placeholder="${docu ? 'e.g. Search PAM for a victim of US torture who went on a hunger strike and was force-fed as punishment. Make it dramatic and true to the record, about 30 minutes.' : mode === 'write' ? 'e.g. A radio play about Mercy Otis Warren writing The Group by candlelight while British soldiers patrol Plymouth, 1775. Furious, funny, defiant.' : kind === 'radio_play'
         ? 'e.g. Make Mercy Otis Warren\'s \'The Group\' into a radio play. Replace N---- with Lord North. Make it super dramatic.'
         : 'e.g. Make an audiobook of Pride and Prejudice with a warm, witty English narrator.'}"></textarea>
       ${mode === 'write' ? '<div class="method-row" id="mrow"></div>' : ''}
-      <label>Research sources (optional): one link per line, such as PAM records, articles or court documents. Text after a link on the same line is kept as a note.</label>
+      ${docu ? `<div class="grid2"><div><label>Length</label><select id="targetMinutes" style="width:auto">${[['', 'From my description (else 30 minutes)'], [10, '10 minutes'], [20, '20 minutes'], [30, '30 minutes'], [45, '45 minutes'], [60, '1 hour'], [90, '90 minutes']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+        <div><label>Documents (optional): PDFs or text files, any length</label><input type="file" id="docfiles" multiple accept=".pdf,.txt,.md,.html,.json,application/pdf,text/plain"></div></div>` : ''}
+      <label>${docu ? 'Documents by link (optional): one per line, such as a released report, a PDF, a court filing or an article. Text after a link is kept as a note.' : 'Research sources (optional): one link per line, such as PAM records, articles or court documents. Text after a link on the same line is kept as a note.'}</label>
       <textarea id="rsources" style="min-height:70px" placeholder="https://pam-em80.onrender.com/... the case this play is about"></textarea>
       <p class="tiny muted" style="margin:4px 0 0">Research reads these first and treats them as the primary record. For password-protected sites like PAM, save the password under <a href="#/logins">Site logins</a> so the server can get in.</p>
       <label>Email the finished file to</label><input id="email" type="email" value="${esc(d.email || localStorage.getItem('pw.email') || '')}">
@@ -186,8 +190,8 @@ async function renderHome() {
         <h2 style="margin:0 0 4px">Sponsorship</h2>
         <p class="tiny muted" style="margin:0 0 6px">The announcer opens the broadcast with the production company, the title and these sponsors, and thanks them at the close.</p>
         <label>Production company</label><input id="company" value="${esc(d.company ?? 'The Columbia Players')}">
-        <label>Sponsors: one advertisement per line, read by the announcer</label>
-        <textarea id="sponsors" style="min-height:90px">${esc((d.sponsors || []).join('\n'))}</textarea>
+        <label>Sponsors: one advertisement per line, read by the announcer${docu ? ' (none by default for a documentary)' : ''}</label>
+        <textarea id="sponsors" style="min-height:90px">${docu ? '' : esc((d.sponsors || []).join('\n'))}</textarea>
       </div>
       <h2 style="margin-top:18px">Steps</h2>
       <p class="tiny muted" style="margin:0 0 6px">Every step runs automatically. Set one to Manual to pause there so you can review and edit. The generator each step uses is set to the best one available; change it from its menu.</p>
@@ -202,7 +206,7 @@ async function renderHome() {
     <div class="card"><h2>Productions</h2><div class="list">
       ${projects.length ? projects.map((p) => `<div class="item"><span class="pill ${p.status}">${esc(p.status)}</span>
         <a class="title grow" href="#/project/${p.id}">${esc(p.title)}</a>
-        <span class="small muted">${p.kind === 'audiobook' ? 'Audiobook' : 'Radio play'}${p.duration_ms ? ` · ${fmtTime(p.duration_ms)}` : ''}${p.current_step ? ` · ${esc(m.steps[p.current_step]?.label)}` : ''} · ${ago(p.updated_at)}</span>
+        <span class="small muted">${p.mode === 'docudrama' ? 'Docudrama' : p.kind === 'audiobook' ? 'Audiobook' : 'Radio play'}${p.duration_ms ? ` · ${fmtTime(p.duration_ms)}` : ''}${p.current_step ? ` · ${esc(m.steps[p.current_step]?.label)}` : ''} · ${ago(p.updated_at)}</span>
         <a class="btn sm" href="#/studio/${p.id}">Studio</a></div>`).join('') : '<p class="muted">Nothing yet.</p>'}
     </div></div>`;
 
@@ -236,8 +240,17 @@ async function renderHome() {
       if (v('sfx') && settings.sfx === d.sfx) delete settings.sfxFromBrief;
       if (mode === 'write') settings.mode = 'write';
       settings.researchSources = v('rsources').value;
+      const files = docu ? [...(v('docfiles')?.files || [])] : [];
+      if (docu) { settings.mode = 'docudrama'; if (v('targetMinutes').value) settings.targetMinutes = Number(v('targetMinutes').value); }
       const methodIds = mode === 'write' ? chosen : [];
-      const r = await api('/projects', { body: { kind, prompt: v('prompt').value, title: v('title').value, modes, settings, methodIds, sourceText: v('sourceText')?.value.trim() || undefined } });
+      // Documents are uploaded before the production starts, so the first steps can read them.
+      const r = await api('/projects', { body: { kind: docu ? 'radio_play' : kind, prompt: v('prompt').value, title: v('title').value, modes, settings, methodIds, start: !files.length, sourceText: v('sourceText')?.value.trim() || undefined } });
+      if (files.length) {
+        toast(`Uploading ${files.length} document(s)…`, 8000);
+        const fd = new FormData(); files.forEach((f) => fd.append('files', f));
+        await api(`/projects/${r.id}/documents`, { body: fd });
+        await api(`/projects/${r.id}/start`, { method: 'POST' });
+      }
       clearDrafts('#/');
       if (r.ids?.length > 1) { toast(`${r.ids.length} productions started, one per method`); location.hash = '#/'; route(); } else location.hash = `#/project/${r.id}`;
     });
@@ -267,7 +280,7 @@ async function renderProject(id) {
     app.innerHTML = `
     <div class="card">
       <div class="row"><div class="grow"><h1 style="margin:0">${esc(p.title)}</h1>
-        <div class="small muted">${p.kind === 'audiobook' ? 'Audiobook' : 'Radio play'} · <span class="pill ${p.status}">${esc(p.status)}</span></div></div>
+        <div class="small muted">${p.settings?.mode === 'docudrama' ? 'Docudrama from the record' : p.kind === 'audiobook' ? 'Audiobook' : 'Radio play'} · <span class="pill ${p.status}">${esc(p.status)}</span></div></div>
         ${p.status === 'paused' || p.status === 'failed' ? '<button data-a="resume" class="primary">Resume</button>' : p.status === 'running' ? '<button data-a="pause">Pause</button>' : ''}
         <a class="btn primary" href="#/studio/${p.id}">Open studio</a>
         <button data-a="delete" class="danger sm">Delete</button>
@@ -325,6 +338,7 @@ async function renderProject(id) {
 function renderDetail(el, key, d, m, reload) {
   const p = d.project, pid = p.id;
   const title = `<h3>${esc(m.steps[key].label)}</h3>`;
+  if (p.settings?.mode === 'docudrama' && ['brief', 'find', 'digest', 'script', 'factcheck'].includes(key)) return renderDocuDetail(el, key, title, d, reload);
   if (key === 'brief') {
     const b = p.plan.brief || {};
     el.innerHTML = `${title}<div class="grid2"><div><label>Title</label><input id="b_title" value="${esc(b.title)}"></div><div><label>Author</label><input id="b_author" value="${esc(b.author)}"></div></div>
@@ -870,4 +884,74 @@ async function renderLogins() {
       : `<span class="error">${esc(r.error)}</span>${r.needsLogin ? ` <a href="#" id="fill">Add a login for ${esc(r.needsLogin)}</a>` : ''}`;
     const f = app.querySelector('#fill'); if (f) f.onclick = (ev) => { ev.preventDefault(); v('lh').value = r.needsLogin; v('lp').focus(); };
   });
+}
+
+// ------------------------------------------------------------------ docudrama steps
+async function renderDocuDetail(el, key, title, d, reload) {
+  const p = d.project, pid = p.id, b = p.plan.brief || {};
+  const notes = (list) => (list?.length ? `<div class="card" style="background:#2a2216"><b class="small">Notes for you</b><ul class="small">${list.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>` : '');
+  if (key === 'brief') {
+    el.innerHTML = `${title}<label>Title</label><input id="b_title" value="${esc(b.title || p.title)}">
+      <label>What the programme is about (the focus the documents are read for)</label><textarea id="b_focus">${esc(b.focus || '')}</textarea>
+      <label>PAM searches (one per line)</label><textarea id="b_pam" style="min-height:60px">${esc((b.pam_queries || []).join('\n'))}</textarea>
+      <label>Web searches if PAM has nothing (one per line)</label><textarea id="b_web" style="min-height:50px">${esc((b.web_queries || []).join('\n'))}</textarea>
+      <div class="grid2"><div><label>Length (minutes)</label><input id="b_min" type="number" min="5" max="120" value="${esc(p.settings.targetMinutes || b.target_minutes || 30)}"></div>
+        <div><label>Performance</label><select id="b_int">${['restrained', 'natural', 'dramatic', 'over the top'].map((x) => `<option ${p.settings.intensity === x ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
+      <div class="row"><label><input type="checkbox" id="b_music" ${p.settings.music ? 'checked' : ''}> Music</label><label><input type="checkbox" id="b_sfx" ${p.settings.sfx ? 'checked' : ''}> Sound effects</label></div>
+      <label>Other notes</label><textarea id="b_style">${esc(b.style_notes || '')}</textarea>
+      <div style="margin-top:10px"><button class="primary" id="save">Save</button></div>`;
+    el.querySelector('#save').onclick = (e) => act(e.target, async () => {
+      const v = (i) => el.querySelector(`#${i}`); const lines = (i) => v(i).value.split('\n').map((x) => x.trim()).filter(Boolean);
+      await api(`/projects/${pid}`, { method: 'PATCH', body: { title: v('b_title').value,
+        brief: { title: v('b_title').value, focus: v('b_focus').value, pam_queries: lines('b_pam'), web_queries: lines('b_web'), style_notes: v('b_style').value },
+        settings: { targetMinutes: Number(v('b_min').value) || 30, intensity: v('b_int').value, music: v('b_music').checked, sfx: v('b_sfx').checked } } });
+      reload();
+    }, 'Saved');
+    return;
+  }
+  if (key === 'find') {
+    el.innerHTML = `${title}${notes(b.findNotes)}
+      <p class="small">${d.documents.length ? `${d.documents.length} document(s):` : 'No documents yet.'}</p>
+      <div class="list small">${d.documents.map((x) => `<div class="item"><span class="pill">${esc(x.origin)}</span><span class="grow">${esc(x.title)} <span class="muted">${x.pages ? `${x.pages} pages · ` : ''}${x.chars.toLocaleString()} characters${x.note ? ` · ${esc(x.note)}` : ''}</span>
+        ${x.url && /^https?:/.test(x.url) ? ` <a href="${esc(x.url)}" target="_blank" rel="noopener">source</a>` : ''} · <a href="/api/projects/${pid}/documents/${x.id}/text" target="_blank">text</a></span>
+        <button class="sm danger" data-del="${x.id}">Remove</button></div>`).join('')}</div>
+      <label>Add documents: PDFs or text files, any length (scanned pages are transcribed)</label><input type="file" id="files" multiple accept=".pdf,.txt,.md,.html,.json,application/pdf,text/plain">
+      <label>Or links, one per line</label><textarea id="links" style="min-height:60px" placeholder="https://vault.fbi.gov/... the released report"></textarea>
+      <div class="row" style="margin-top:6px"><button class="primary" id="add">Add</button></div>
+      <p class="tiny muted">PAM needs Playwright's PAM account (PAM_LOGIN, PAM_PASSWORD and PAM_SITE_KEY on the server). After adding or removing documents, press Redo on "Read the documents".</p>`;
+    el.querySelectorAll('[data-del]').forEach((x) => (x.onclick = () => act(x, async () => { await api(`/projects/${pid}/documents/${x.dataset.del}`, { method: 'DELETE' }); reload(); }, 'Removed')));
+    el.querySelector('#add').onclick = (e) => act(e.target, async () => {
+      const fd = new FormData(); [...el.querySelector('#files').files].forEach((f) => fd.append('files', f)); fd.append('links', el.querySelector('#links').value);
+      await api(`/projects/${pid}/documents`, { body: fd }); reload();
+    }, 'Added');
+    return;
+  }
+  const rec = await api(`/projects/${pid}/record`);
+  if (key === 'digest') {
+    const fb = rec.factbase, bi = rec.bible;
+    if (!fb) { el.innerHTML = `${title}<p class="small muted">Not read yet.</p>`; return; }
+    el.innerHTML = `${title}${notes(bi?.notes_for_user)}
+      <p class="small"><b>${esc(bi?.logline || '')}</b></p>
+      <p class="small">${fb.facts.length} facts · ${fb.quotes.length} quotations checked word for word · ${fb.people.length} people</p>
+      <details open><summary>Scene outline (${bi?.outline?.length || 0})</summary><ol class="small">${(bi?.outline || []).map((x) => `<li><b>${esc(x.title)}</b> (${x.minutes} min) — ${esc(x.treatment)} <span class="muted">${esc([...x.facts, ...x.quotes].join(', '))}</span></li>`).join('')}</ol></details>
+      <details><summary>Chronology</summary><ul class="small">${(bi?.chronology || []).map((x) => `<li><b>${esc(x.when)}</b>: ${esc(x.event)} <span class="muted">${esc(x.facts.join(', '))}</span></li>`).join('')}</ul></details>
+      <details><summary>What the record does not say</summary><ul class="small">${(bi?.gaps || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>
+      <details><summary>Facts (${fb.facts.length})</summary><ul class="small">${fb.facts.map((f) => `<li><b>${esc(f.id)}</b> ${esc(f.statement)} <span class="muted">— ${esc(f.source)}${f.attribution ? `; ${esc(f.attribution)}` : ''}</span></li>`).join('')}</ul></details>
+      <details><summary>Quotations (${fb.quotes.length})</summary><ul class="small">${fb.quotes.map((x) => `<li><b>${esc(x.id)}</b> “${esc(x.text)}” <span class="muted">— ${esc(x.speaker)}, ${esc(x.source)}</span></li>`).join('')}</ul></details>
+      <details><summary>People (${fb.people.length})</summary><ul class="small">${fb.people.map((x) => `<li><b>${esc(x.name)}</b>: ${esc(x.role)}${x.origin ? `; ${esc(x.origin)}` : ''}</li>`).join('')}</ul></details>`;
+    return;
+  }
+  if (key === 'script') {
+    el.innerHTML = `${title}${notes(p.plan.flags)}<p class="small">${p.plan.script ? `${p.plan.script.cues} cues written.` : 'Not written yet.'} The checked script goes to the timeline after "Check every fact". <a href="#/studio/${pid}">Open it in the studio →</a></p>`;
+    return;
+  }
+  if (key === 'factcheck') {
+    const r = rec.factcheck;
+    if (!r) { el.innerHTML = `${title}<p class="small muted">Not checked yet.</p>`; return; }
+    const ch = (list, label) => (list.length ? `<details ${list.length < 15 ? 'open' : ''}><summary>${label} (${list.length})</summary><ul class="small">${list.map((x) => `<li>${x.was ? `<s>${esc(x.was)}</s>` : `<s>${esc(x.text)}</s>`}${x.now ? ` → ${esc(x.now)}` : ''} <span class="muted">(${esc(x.why)})</span></li>`).join('')}</ul></details>` : '');
+    el.innerHTML = `${title}<p class="small">${r.verbatimChecked} quotation(s) checked word for word against the documents.</p>
+      ${ch(r.verbatimFixed, 'Quotations fixed')}${ch(r.corrected, 'Lines corrected')}${ch(r.cut, 'Lines cut')}
+      ${!r.verbatimFixed.length && !r.corrected.length && !r.cut.length ? '<p class="small">Every line passed.</p>' : ''}
+      <p class="small"><a href="#/studio/${pid}">Open the script in the studio →</a></p>`;
+  }
 }

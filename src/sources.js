@@ -146,15 +146,11 @@ export function chunk(text, size = 14000) {
 // A research source the user supplied (a PAM record, an article, a court opinion).
 // Signs in to password-protected sites with the saved Site login.
 export async function fetchResearchSource(url) {
-  const r = await fetchWithLogin(url);
-  let title = '', text;
-  if (/json/i.test(r.type) || /^\s*[[{]/.test(r.body.slice(0, 5))) {
-    try { const j = JSON.parse(r.body); title = j.title || j.name || j.case?.title || ''; text = JSON.stringify(j, null, 1); } catch { text = r.body; }
-  } else if (/<html|<body/i.test(r.body.slice(0, 3000))) {
-    title = htmlToText(r.body.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '');
-    text = htmlToText(r.body.replace(/<head[\s>][\s\S]*?<\/head>/i, '').replace(/<(nav|header|footer)[\s\S]*?<\/\1>/gi, ''));
-  } else text = r.body;
-  return { title: title.trim(), text: text.trim(), url: r.url };
+  // PDFs and other documents are read as text (page-marked); scanned pages are not
+  // transcribed here (the docudrama's "Find the record" step does that).
+  const { fetchDocument } = await import('./documents.js');
+  const r = await fetchDocument(url, { ocr: false });
+  return { title: (r.title || '').trim(), text: (r.text || '').trim(), url: r.url };
 }
 
 // "https://... optional note" per line -> [{ url, note }]
