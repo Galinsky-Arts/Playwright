@@ -9,7 +9,7 @@ import * as FV from './freevoices.js';
 export const VOICE_PROVIDERS = {
   minimax: { label: 'MiniMax Speech', design: true, clone: true, stock: true, needs: 'MINIMAX_API_KEY' },
   fish: { label: 'Fish Audio', design: true, clone: true, stock: true, needs: 'FISH_AUDIO_API_KEY' },
-  elevenlabs: { label: 'ElevenLabs', design: true, clone: false, stock: true, needs: 'ELEVENLABS_API_KEY' },
+  elevenlabs: { label: 'ElevenLabs', design: true, clone: true, stock: true, needs: 'ELEVENLABS_API_KEY' },
   fal_elevenlabs: { label: 'ElevenLabs via fal.ai', design: true, clone: false, stock: true, needs: 'FAL_KEY' },
   // You generate the lines yourself in the Fish Audio app (on your plan credits) and upload the audio.
   fish_app: { label: 'Fish Audio app (your plan credits; you generate and upload)', design: true, clone: false, stock: false, manual: true, needs: '' },
@@ -102,7 +102,18 @@ export async function clone(provider, { name, description, files }) {
     }, 'MiniMax voice clone'), 'MiniMax voice clone');
     return voiceId;
   }
-  throw new Error(`${provider} cloning is not supported here; use Fish Audio or MiniMax`);
+  if (provider === 'elevenlabs') {
+    // Instant voice clone from the recordings (ElevenLabs asks for one to three minutes of clean speech).
+    const fd = new FormData();
+    fd.append('name', String(name).slice(0, 100));
+    if (description) fd.append('description', String(description).slice(0, 500));
+    fd.append('remove_background_noise', 'true');
+    for (const f of files) fd.append('files', new Blob([f.buffer]), f.filename);
+    const j = await fetchJson('https://api.elevenlabs.io/v1/voices/add', { method: 'POST', headers: { 'xi-api-key': config.elevenKey }, body: fd }, 'ElevenLabs voice clone');
+    if (!j.voice_id) throw new Error('ElevenLabs voice clone returned no voice id');
+    return j.voice_id;
+  }
+  throw new Error(`${provider} cloning is not supported here; use ElevenLabs, Fish Audio or MiniMax`);
 }
 
 // A Fish voice is cloned from its reference recording, and a few seconds of audio is

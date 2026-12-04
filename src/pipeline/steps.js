@@ -645,8 +645,10 @@ async function castFromVoiceLibrary({ project, ch, name, prof, brief, log, flags
     return d;
   } catch (e) {
     if (!e.noFit) throw e;
-    flags.push(`${name} (no library voice fit: designed instead)`);
+    flags.push(`${name} (no library voice fit: designed instead; a voice-actor job is drafted under Voice actors)`);
     await log(`${name}: ${e.message}. Designing a voice instead; check it on the cast sheet.`, 'warn');
+    const { draftForCharacter } = await import('../hiring.js');
+    await draftForCharacter({ project, ch, name, sex, age, accentText: [firstSentence, accentLine].filter(Boolean).join(' ').trim(), identity: prof.identity && !/not established/i.test(prof.identity) ? prof.identity : '', log });
     return null;
   }
 }

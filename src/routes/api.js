@@ -23,6 +23,7 @@ import { copies } from '../copies.js';
 import { monitor } from '../monitor.js';
 import fs from 'node:fs';
 import os from 'node:os';
+import * as hiring from '../hiring.js';
 import { textOf, fetchDocument, addDocument, listDocuments, removeDocument } from '../documents.js';
 
 export const api = express.Router();
@@ -695,3 +696,20 @@ api.get('/chatgpt/stats', wrap(async (req, res) => {
   ]);
   res.json({ days, queue, workers, runs, tasks });
 }));
+
+// ------------------------------------------------------------------ voice actors (Freelancer.com hires)
+api.get('/hires', wrap(async (req, res) => res.json({ connected: hiring.freelancerReady(), sandbox: process.env.FREELANCER_SANDBOX === '1', autoPost: process.env.AUTO_POST_HIRES === '1', hires: await hiring.listHires() })));
+api.post('/hires', wrap(async (req, res) => {
+  const b = req.body || {};
+  if (!b.script?.trim()) throw bad('A script for the actor to read is required.');
+  res.json(await hiring.draftHire({ name: b.role, identity: b.role, sex: b.sex, age: b.age ? Number(b.age) : null, accent: b.accent, script: b.script, budgetMin: b.budget_min, budgetMax: b.budget_max }));
+}));
+api.post('/hires/:id/post', wrap(async (req, res) => res.json(await hiring.postHire(id(req)))));
+api.post('/hires/:id/refresh', wrap(async (req, res) => res.json(await hiring.refreshHire(id(req)))));
+api.post('/hires/:id/award', wrap(async (req, res) => res.json(await hiring.awardHire(id(req), req.body?.bid_id))));
+api.post('/hires/:id/deliver', upload.array('files', 10), wrap(async (req, res) => {
+  if (!req.files?.length) throw bad('Upload the actor\'s recording.');
+  res.json(await hiring.deliverHire(id(req), { actorName: req.body?.actor_name, files: req.files.map((f) => ({ buffer: f.buffer, filename: f.originalname })) }));
+}));
+api.post('/hires/:id/pay', wrap(async (req, res) => res.json(await hiring.payHire(id(req)))));
+api.post('/hires/:id/cancel', wrap(async (req, res) => res.json(await hiring.cancelHire(id(req)))));

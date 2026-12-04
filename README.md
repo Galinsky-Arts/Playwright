@@ -94,3 +94,23 @@ Casting then stops for review (`settings.reviewCast: false` skips this). The cas
 Set `HOUSE_ANNOUNCER_VOICE` to an ElevenLabs voice id to use one announcer for every production.
 
 The ElevenLabs key needs these permissions: Text to Speech, Speech to Speech, Sound Effects, Voice Generation, and Voices (Write).
+
+## Hiring voice actors (Freelancer.com)
+
+When library casting finds no voice that fits a character, the cast step drafts a job under
+**Voice actors**. The job asks a real voice actor of that sex, age and native accent to read a
+three-minute script written for them, and its bid instructions carry the licence: the actor
+starts their bid with "I AGREE TO THE VOICE LICENCE", confirming they are 18+ and the voice is
+their own, and grants unlimited, perpetual AI use of their voice, including blending, for any
+commercial purpose, credited by full legal name or not at all.
+
+Flow: draft → **Post on Freelancer** → bids appear (those not accepting the licence can't be
+hired) → **Hire** (awards the bid and funds a milestone) → upload the recording with the actor's
+full name (an ElevenLabs instant voice clone is built and cast for the character) → **Pay the
+actor** after listening. Nothing that spends money happens without your click.
+
+Settings: `FREELANCER_TOKEN` (an OAuth access token from Freelancer), `FREELANCER_SANDBOX=1` to
+use freelancer-sandbox.com, `AUTO_POST_HIRES=1` to post drafts automatically,
+`HIRE_BUDGET_MIN`/`HIRE_BUDGET_MAX` (USD, default 40–120), `HIRING_CLIENT_NAME`.
+Fiverr has no API for buyers, and Upwork's API needs an approved key, so Freelancer.com is the
+only marketplace wired in.
