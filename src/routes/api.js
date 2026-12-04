@@ -41,7 +41,7 @@ const id = (req, k = 'id') => { const n = Number(req.params[k]); if (!Number.isI
 api.get('/meta', wrap(async (req, res) => {
   res.json({
     providers: providerStatus(),
-    voiceProviders: Object.entries(VOICE_PROVIDERS).map(([k, v]) => ({ key: k, ...v, available: voiceAvailable(k) })),
+    voiceProviders: Object.entries(VOICE_PROVIDERS).filter(([, v]) => !v.hidden).map(([k, v]) => ({ key: k, ...v, available: voiceAvailable(k) })),
     musicProviders: Object.entries(MUSIC_PROVIDERS).map(([k, v]) => ({ key: k, ...v, available: musicAvailable(k) })),
     sfxProviders: Object.entries(SFX_PROVIDERS).map(([k, v]) => ({ key: k, ...v, available: musicAvailable(k) })),
     spaces: Object.entries(SPACES).map(([key, v]) => ({ key, label: v.label })),
@@ -535,16 +535,46 @@ api.get('/projects/:id/credits', wrap(async (req, res) => {
 // ------------------------------------------------------------ Method Archive
 // Methods are added once and then locked: there is no editing. The process is
 // built from each method once, when it is saved, and fixed from then on.
+// Each method comes with its playwright's rating (src/ratings.js) and place among the
+// rated playwrights (rank, of, top_percent), for ranking and filtering.
 api.get('/methods', wrap(async (req, res) => {
   const { bySurname } = await import('../methods.js');
-  res.json((await many(`SELECT id, playwright, title, sources, status, error, created_at, process->>'summary' AS summary, process->>'best_for' AS best_for,
-                              jsonb_array_length(COALESCE(process->'stages','[]'::jsonb)) AS stages
-                       FROM methods`)).sort(bySurname));
+  const { rankings } = await import('../ratings.js');
+  const places = await rankings();
+  const rows = (await many(`SELECT id, playwright, title, sources, status, error, created_at, process->>'summary' AS summary, process->>'best_for' AS best_for,
+                              jsonb_array_length(COALESCE(process->'stages','[]'::jsonb)) AS stages,
+                              CASE WHEN rating IS NULL THEN NULL ELSE rating - 'evidence' END AS rating, rated_at
+                       FROM methods`)).sort(bySurname);
+  res.json(rows.map((r) => ({ ...r, place: places.get(r.playwright.toLowerCase()) || null })));
+}));
+// The rubric the raters follow, and how to submit a rating.
+api.get('/methods/rubric', wrap(async (req, res) => {
+  const { RUBRIC, FACTORS, WEIGHTS } = await import('../ratings.js');
+  res.json({ rubric: RUBRIC, weights: WEIGHTS, factors: FACTORS,
+    submit: 'POST /api/methods/ratings with { playwright (exact archive name) or method_id, impact: { score | range | factors, raw_figures?, notes? }, commercial: { ... }, confidence: high|medium|low, summary, key_works?, influence_note?, evidence: [{ kind: impact|commercial, claim, source, date, geography, explanation }], reviewer? }. Send an array to rate several at once.' });
+}));
+// Add or replace ratings: one object, or an array of them. Each applies to every method of
+// that playwright. Bad entries are reported one by one; the good ones are saved.
+api.post('/methods/ratings', wrap(async (req, res) => {
+  const { saveRating } = await import('../ratings.js');
+  const items = Array.isArray(req.body) ? req.body : Array.isArray(req.body?.ratings) ? req.body.ratings : [req.body || {}];
+  const results = [];
+  for (const it of items.slice(0, 200)) {
+    try { results.push(await saveRating(it)); } catch (e) { results.push({ ok: false, playwright: it?.playwright || null, method_id: it?.method_id || null, error: e.message }); }
+  }
+  res.status(results.some((r) => r.ok) ? 200 : 400).json(items.length === 1 && !Array.isArray(req.body) && !req.body?.ratings ? results[0] : { results });
+}));
+api.delete('/methods/:id/rating', wrap(async (req, res) => {
+  const m = await one('SELECT playwright FROM methods WHERE id=$1', [id(req)]);
+  if (!m) throw bad('No such method');
+  await q('UPDATE methods SET rating=NULL, rating_overall=NULL, rated_at=NULL WHERE lower(playwright)=lower($1)', [m.playwright]);
+  res.json({ ok: true });
 }));
 api.get('/methods/:id', wrap(async (req, res) => {
   const m = await one('SELECT * FROM methods WHERE id=$1', [id(req)]);
   if (!m) return res.status(404).json({ error: 'not found' });
-  res.json(m);
+  const { rankings } = await import('../ratings.js');
+  res.json({ ...m, place: (await rankings()).get(m.playwright.toLowerCase()) || null });
 }));
 api.post('/methods', wrap(async (req, res) => {
   const { playwright, title = '', body, sources = '' } = req.body || {};
@@ -569,7 +599,15 @@ api.post('/methods/:id/systematize', wrap(async (req, res) => {
 }));
 api.post('/methods/suggest', wrap(async (req, res) => {
   const { suggest } = await import('../methods.js');
-  res.json(await suggest({ prompt: String(req.body?.prompt || ''), kind: req.body?.kind }));
+  res.json(await suggest({ prompt: String(req.body?.prompt || ''), kind: req.body?.kind, filter: req.body?.filter }));
+}));
+// The default playwright filter for method suggestions and the playwright picker.
+api.get('/settings/method-filter', wrap(async (req, res) => { res.json(await (await import('../ratings.js')).methodFilter()); }));
+api.put('/settings/method-filter', wrap(async (req, res) => {
+  const { cleanFilter, setSetting } = await import('../ratings.js');
+  const f = cleanFilter(req.body || {});
+  await setSetting('methodFilter', f);
+  res.json(f);
 }));
 
 // ------------------------------------------------------------ Moral Bank

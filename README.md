@@ -36,12 +36,20 @@ Music and sound effects come from the public-domain library unless a production 
 A production can have its writing and research done by ChatGPT Business instead of Anthropic: choose "ChatGPT Business" under "Writing and research done by" on the new-production form (or set `DEFAULT_LLM_PROVIDER=chatgpt`). Its writing steps (brief, source, research, speech and dialect, adapt, cast, write) then park each request as a task and wait. A ChatGPT workspace agent connected to Playwright's MCP endpoint claims each task, does it and submits the result; the step then continues by itself. `METHODS_LLM_PROVIDER=chatgpt` does the same for building Method Archive processes. The audio steps keep their few small language-model calls on Anthropic.
 
 - Endpoint: `https://<site>/mcp` with OAuth (needed for a workspace agent's shared connection): ChatGPT discovers the sign-in, registers itself, and you approve it once with the site password; it then renews its access by itself (refresh tokens last a year). Also `https://<site>/mcp/<MCP_SECRET>` for ChatGPT's "No Auth" option, or `Authorization: Bearer <MCP_SECRET>`; those need `MCP_SECRET` (at least 24 characters).
-- Tools: `claim_next_task`, `get_task`, `submit_task_result`, `release_task` (hand a task back to Anthropic), `list_waiting_tasks`, `list_productions`.
+- Tools: `claim_next_task`, `get_task`, `submit_task_result`, `release_task` (hand a task back to Anthropic), `list_waiting_tasks`, `list_productions`; for rating playwrights, `get_rating_rubric`, `list_playwrights_to_rate`, `rate_playwright`.
 - Several ChatGPT accounts can share the work. Each gives its own worker name. A claim lasts 50 minutes (`MCP_CLAIM_MINUTES`), one task per worker at a time, and only the claimant can answer it, so no work is done twice. The next task comes from the production that has waited longest, so many productions are served in turn. `MCP_WORKER_HOURLY_LIMIT` optionally caps the tasks one worker finishes in an hour.
 - Answers are checked against the request's JSON schema; a rejected answer comes back with the errors to fix. "Redo" on a step asks ChatGPT afresh.
 
 Other settings: `DATABASE_URL` (Postgres), `SITE_PASSWORD`, `SESSION_SECRET`, `PUBLIC_URL`, `DEFAULT_EMAIL`, `JOB_CONCURRENCY`.
 Audio is stored in Postgres (table `blobs`) and cached on local disk, so it survives restarts on hosts without a persistent disk.
+
+## Playwright ratings
+
+Every playwright in the Method Archive can carry a 1–100 rating: **70% Historical Impact** (consequence 40, scale 25, contribution 25, durability 10) and **30% Commercial Success** (paid demand 50, sustained demand 30, new markets 20). Each component is a score, or a range where the evidence supports only a range; a rating with a range is provisional and ranks by its middle. The full rubric is in `src/ratings.js` (and `GET /api/methods/rubric`).
+
+- Ratings are added by ChatGPT through the MCP tools above, or with `POST /api/methods/ratings` (one rating or an array; the methods key `METHODS_API_TOKEN` works for it). A rating applies to every method of that playwright and replaces the previous one.
+- The Method Archive lists playwrights by rating, impact, commercial success or name, with search and a "top N%" / minimum-rating filter. Each playwright's page shows the factor points, raw figures, key works and the evidence behind the rating.
+- The playwright filter for automatic method suggestions is saved with "Use this filter for suggestions" (Method Archive) or "save as default" (new production). On the new-production form the filter can be changed for that production, and the playwright browser shows every rating, optionally with the filter applied. A rating filter leaves out playwrights not rated yet.
 
 ## Running locally
 

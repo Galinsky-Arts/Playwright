@@ -12,7 +12,8 @@ export const VOICE_PROVIDERS = {
   elevenlabs: { label: 'ElevenLabs', design: true, clone: false, stock: true, needs: 'ELEVENLABS_API_KEY' },
   fal_elevenlabs: { label: 'ElevenLabs via fal.ai', design: true, clone: false, stock: true, needs: 'FAL_KEY' },
   // You generate the lines yourself in the Fish Audio app (on your plan credits) and upload the audio.
-  fish_app: { label: 'Fish Audio app (your plan credits; you generate and upload)', design: true, clone: false, stock: false, manual: true, needs: '' },
+  // Retired from the menus: kept only so a production made with it before still opens.
+  fish_app: { label: 'Fish Audio app (your plan credits; you generate and upload)', design: true, clone: false, stock: false, manual: true, hidden: true, needs: '' },
   // Open models on your own GPU worker (src/gpuvoices.js): free and unlimited once the worker runs.
   ...Object.fromEntries(Object.entries(GPU_ENGINES).map(([k, v]) => [k, { label: v.label, design: true, clone: false, stock: k === 'orpheus', gpu: true, needs: v.reference ? 'TTS_WORKER_TOKEN and a design provider for the reference voice' : 'TTS_WORKER_TOKEN' }])),
   // Every free provider below, used until their free allowances run out (src/freetier.js).

@@ -100,10 +100,18 @@ export async function catchUpMethods() {
 export const queueSystematize = (methodId) => enqueue('systematize', { methodId, maxAttempts: 2 });
 
 // ------------------------------------------------------------------ suggest
-export async function suggest({ prompt, kind }) {
-  const methods = await many(`SELECT id, playwright, title, process->>'summary' AS summary, process->>'best_for' AS best_for FROM methods WHERE status='ready'`);
+// filter: { topPercent, minScore } by the playwrights' ratings (src/ratings.js); when it is
+// not given, the saved default applies. Only playwrights that pass it are suggested.
+export async function suggest({ prompt, kind, filter }) {
+  const R = await import('./ratings.js');
+  const f = filter === undefined ? await R.methodFilter() : R.cleanFilter(filter || {});
+  const all = await many(`SELECT id, playwright, title, process->>'summary' AS summary, process->>'best_for' AS best_for, rating FROM methods WHERE status='ready'`);
+  if (!all.length) return { recommendations: [], filter: f, note: 'The Method Archive has no systematised methods yet. Add methods there, or write with the house method.' };
+  const places = await R.rankings();
+  const methods = all.filter((m) => R.passes(f, m.rating, places.get(m.playwright.toLowerCase())));
   methods.sort(bySurname);
-  if (!methods.length) return { recommendations: [], note: 'The Method Archive has no systematised methods yet. Add methods there, or write with the house method.' };
+  const fdesc = [f.topPercent && `top ${f.topPercent}%`, f.minScore && `rated ${f.minScore}+`].filter(Boolean).join(', ');
+  if (!methods.length) return { recommendations: [], filter: f, note: places.size ? `No playwright passes the filter (${fdesc}). Widen it, or choose a playwright yourself.` : `No playwright has been rated yet, so the filter (${fdesc}) leaves none. Turn it off, or wait for the ratings.` };
   const r = await gen.structured({
     system: 'You match a writing request to playwrights by the kinds of plays they actually wrote: genre, tone, subject, form and structure (a comedy whodunit suits writers of comic mysteries; political satire suits satirists). Use what you know of each playwright\'s real body of work, plus their method notes. Recommend only playwrights from the list. In "why", name one or two of their real plays that most resemble the request and say in one short sentence what the request shares with them. Never invent a play.',
     prompt: `Request (${kind === 'audiobook' ? 'a book to be read as an audiobook' : 'a radio play'}):\n"""${prompt}"""\n\nPlaywrights in the Method Archive:\n${methods.map((m) => `[${m.id}] ${m.playwright}${m.title ? ` — ${m.title}` : ''}: ${m.summary} Best for: ${m.best_for}`).join('\n')}\n\nRecommend the closest matches (at most 3, fewer if only one or two really fit), best first.`,
@@ -112,7 +120,8 @@ export async function suggest({ prompt, kind }) {
     fake: () => ({ recommendations: methods.slice(0, 3).map((m) => ({ method_id: m.id, why: 'Test reason' })) }),
   });
   const byId = new Map(methods.map((m) => [Number(m.id), m]));
-  return { recommendations: r.recommendations.filter((x) => byId.has(x.method_id)).map((x) => ({ ...x, playwright: byId.get(x.method_id).playwright, title: byId.get(x.method_id).title })) };
+  return { filter: f, considered: methods.length, of: all.length,
+    recommendations: r.recommendations.filter((x) => byId.has(x.method_id)).map((x) => ({ ...x, playwright: byId.get(x.method_id).playwright, title: byId.get(x.method_id).title })) };
 }
 
 // ------------------------------------------------------------------ write

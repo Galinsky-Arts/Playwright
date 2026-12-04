@@ -14,7 +14,8 @@ import { accessTokenOk, baseUrl } from './oauth.js';
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
 const INSTRUCTIONS = `Playwright turns texts into radio plays and audiobooks. Productions set to use ChatGPT wait for ChatGPT to do their writing work. Several ChatGPT accounts may share this work, so always use your worker name (given in your instructions, e.g. "account-3") and work one claimed task at a time.
-Work loop: call claim_next_task with your worker name. If it returns a task: read every part (get_task with part 2, 3... when parts > 1), do exactly what it asks (for a research task, use web search), then call submit_task_result with your worker name and a result matching answer_schema. If the result is rejected, fix the listed errors and submit again. Then claim the next task. Stop when claim_next_task returns no task, or when you have finished the number of tasks your instructions allow for one run. If you cannot do a task, call release_task and Anthropic will do it.`;
+Work loop: call claim_next_task with your worker name. If it returns a task: read every part (get_task with part 2, 3... when parts > 1), do exactly what it asks (for a research task, use web search), then call submit_task_result with your worker name and a result matching answer_schema. If the result is rejected, fix the listed errors and submit again. Then claim the next task. Stop when claim_next_task returns no task, or when you have finished the number of tasks your instructions allow for one run. If you cannot do a task, call release_task and Anthropic will do it.
+Rating playwrights: read get_rating_rubric, page through list_playwrights_to_rate, research each playwright (web search; cite every material claim) and save each with rate_playwright.`;
 
 const TOOLS = [
   {
@@ -63,6 +64,51 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: 'list_playwrights_to_rate',
+    title: 'List playwrights to rate',
+    description: 'Lists the playwrights in the Method Archive with their current rating, if any (Historical Impact, Commercial Success and the overall 1–100 rating). Use the exact names it gives when you call rate_playwright. Read get_rating_rubric first.',
+    inputSchema: { type: 'object', properties: {
+      unrated_only: { type: 'boolean', description: 'Only playwrights with no rating yet (default true).' },
+      limit: { type: 'integer', description: 'At most this many (default 50, at most 500).' },
+      offset: { type: 'integer', description: 'Skip this many (for paging).' },
+    } },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'get_rating_rubric',
+    title: 'Get the rating rubric',
+    description: 'The rubric for rating playwrights: Historical Impact (70%) and Commercial Success (30%), their factors and anchors, and what evidence to record.',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'rate_playwright',
+    title: 'Rate a playwright',
+    description: 'Saves (or replaces) one playwright\'s rating, following get_rating_rubric. Give each component as a single score, a range [low, high] where the evidence supports only a range, or its factor points (each a number or [low, high]). Playwright computes the overall rating (70% impact + 30% commercial) and returns the published line, e.g. "Overall 89/100 · Impact 95 · Commercial 75 · High confidence".',
+    inputSchema: { type: 'object', properties: {
+      playwright: { type: 'string', description: 'Exact name as list_playwrights_to_rate gives it.' },
+      impact: { type: 'object', description: 'Historical Impact, 0–100.', properties: {
+        score: { type: 'number' }, range: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+        factors: { type: 'object', description: 'consequence 0–40, scale 0–25, contribution 0–25, durability 0–10; each a number or [low, high].', properties: { consequence: {}, scale: {}, contribution: {}, durability: {} } },
+        notes: { type: 'string' } } },
+      commercial: { type: 'object', description: 'Commercial Success, 0–100.', properties: {
+        score: { type: 'number' }, range: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 },
+        factors: { type: 'object', description: 'paid_demand 0–50, sustained_demand 0–30, new_markets 0–20; each a number or [low, high].', properties: { paid_demand: {}, sustained_demand: {}, new_markets: {} } },
+        raw_figures: { type: 'string', description: 'Attendance, grosses, runs, licences, with market and funding context.' },
+        notes: { type: 'string' } } },
+      confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+      summary: { type: 'string', description: 'Two sentences naming the strongest evidence.' },
+      key_works: { type: 'array', items: { type: 'string' }, description: 'The works that drove the commercial performance and the works that caused documented change.' },
+      influence_note: { type: 'string', description: 'Influence on other playwrights (kept separate from the impact score unless it changed how an institution or field operated).' },
+      evidence: { type: 'array', items: { type: 'object', properties: {
+        kind: { type: 'string', enum: ['impact', 'commercial'] }, claim: { type: 'string' }, source: { type: 'string' },
+        date: { type: 'string' }, geography: { type: 'string' }, explanation: { type: 'string' } }, required: ['kind', 'claim', 'source'] } },
+      worker: { type: 'string', description: 'Your worker name.' },
+      second_review: { type: 'boolean', description: 'True when this is a second reviewer\'s rating replacing the first.' },
+    }, required: ['playwright', 'impact', 'commercial', 'confidence', 'summary', 'evidence'] },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: 'list_productions',
     title: 'List productions',
     description: 'Lists the productions: their status, which language model they use, the step they are on, and how many tasks are waiting.',
@@ -107,6 +153,18 @@ async function callTool(name, a = {}) {
       return submitTask(Number(a.task_id), { result: a.result, result_json_part: a.result_json_part, final: a.final !== false, worker: a.worker });
     }
     case 'release_task': return releaseTask(Number(a.task_id), a.reason, a.worker);
+    case 'get_rating_rubric': { const R = await import('./ratings.js'); return { rubric: R.RUBRIC, weights: R.WEIGHTS, factors: R.FACTORS }; }
+    case 'list_playwrights_to_rate': {
+      const R = await import('./ratings.js');
+      const limit = Math.min(500, Math.max(1, Number(a.limit) || 50)), offset = Math.max(0, Number(a.offset) || 0);
+      const unrated = a.unrated_only !== false;
+      const rows = await many(`SELECT playwright, max(rating::text)::jsonb AS rating, count(*)::int AS methods FROM methods
+                               GROUP BY playwright ${unrated ? 'HAVING bool_and(rating IS NULL)' : ''} ORDER BY lower(playwright) LIMIT $1 OFFSET $2`, [limit, offset]);
+      const left = await one(`SELECT count(*)::int AS n FROM (SELECT 1 FROM methods GROUP BY lower(playwright) HAVING bool_and(rating IS NULL)) x`);
+      return { playwrights: rows.map((r) => ({ playwright: r.playwright, rating: r.rating ? R.ratingLine(r.rating) : null })), unrated_left: left.n,
+        next: unrated ? (left.n ? 'Rate these, then call again with offset 0 (rated playwrights leave this list).' : 'Every playwright is rated.') : rows.length === limit ? `Call again with offset ${offset + limit}.` : 'That is the end of the list.' };
+    }
+    case 'rate_playwright': { const { saveRating } = await import('./ratings.js'); return saveRating({ ...a, reviewer: a.worker }); }
     case 'list_productions': {
       const rows = await many(`SELECT p.id, p.title, p.status, COALESCE(p.settings->>'llmProvider','anthropic') AS language_model,
                                  (SELECT s.key || ': ' || s.status || COALESCE(' — ' || NULLIF(s.message,''), '') FROM steps s WHERE s.project_id=p.id AND s.status NOT IN ('done','skipped') ORDER BY s.ord LIMIT 1) AS current_step,
