@@ -81,7 +81,8 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 /* ---------------- studio ---------------- */
 .studio { display: grid; grid-template-rows: auto 1fr; height: calc(100vh - 53px); }
 .studio-bar { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-.studio-bar .time { font-family: ui-monospace, monospace; font-size: 15px; min-width: 110px; }
+.studio-bar .time { font-family: ui-monospace, monospace; font-size: 15px; width: 110px; min-width: 110px; padding: 4px 8px; background: transparent; border: 1px solid transparent; border-radius: 6px; color: inherit; }
+.studio-bar .time:hover, .studio-bar .time:focus { border-color: var(--line); background: var(--panel2); outline: none; }
 .studio-body { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
 .tl-wrap { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; min-width: 0; }
 .timeline { position: relative; overflow: auto; background: #120e0c; }

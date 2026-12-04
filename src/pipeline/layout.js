@@ -8,11 +8,14 @@ const estimate = (c) => {
   return (c.params?.seconds || (c.track === 'music' ? 10 : 3)) * 1000;
 };
 
+// Every play opens with this much silence before the first sound.
+export const LEAD_IN_MS = 1000;
+
 export async function layout(projectId) {
   const project = await one('SELECT settings FROM projects WHERE id=$1', [projectId]);
   const gap = project?.settings?.lineGapMs ?? 350;
   const clips = await many('SELECT * FROM clips WHERE project_id=$1 ORDER BY seq', [projectId]);
-  let cursor = 0, prevVoiceEnd = 0, lastScene = null;
+  let cursor = LEAD_IN_MS, prevVoiceEnd = 0, lastScene = null;
   const open = []; // beds / ambience waiting for their scene to end
   const closeOpen = (scene, end) => {
     for (let i = open.length - 1; i >= 0; i--) {
@@ -68,6 +71,11 @@ export async function layout(projectId) {
   }
   closeOpen(undefined, prevVoiceEnd);
   if (!clips.length) return 0;
+  // Keep the lead-in even when a clip was moved (or locked) earlier than it: everything
+  // shifts later together, so nothing starts before LEAD_IN_MS.
+  const placed = clips.filter((c) => c.start_ms != null);
+  const first = placed.length ? Math.min(...placed.map((c) => c.start_ms)) : LEAD_IN_MS;
+  if (first < LEAD_IN_MS) for (const c of placed) c.start_ms += LEAD_IN_MS - first;
   await q(`UPDATE clips AS c SET start_ms = u.start_ms, params = u.params
            FROM (SELECT unnest($1::bigint[]) AS id, unnest($2::int[]) AS start_ms, unnest($3::jsonb[]) AS params) u
            WHERE c.id = u.id`,
