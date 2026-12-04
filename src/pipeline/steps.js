@@ -48,9 +48,9 @@ export const stepsFor = (kind, mode = 'adapt') => {
 };
 
 export function defaultSettings(kind) {
-  // Chatterbox on your GPU worker is the default once the worker is enabled (TTS_WORKER_TOKEN);
-  // then the free voice pool when any free provider has a key. DEFAULT_VOICE_PROVIDER overrides.
-  const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'chatterbox', 'free_pool', 'minimax', 'fal_elevenlabs', 'elevenlabs', 'fish'].filter(Boolean).find(voiceAvailable) || 'minimax';
+  // ElevenLabs is the default: characters are cast from its voice library (real voices of the
+  // right sex, age and accent; see providers/elevenlibrary.js). DEFAULT_VOICE_PROVIDER overrides.
+  const voiceProvider = [process.env.DEFAULT_VOICE_PROVIDER, 'elevenlabs', 'fish', 'chatterbox', 'free_pool', 'minimax', 'fal_elevenlabs'].filter(Boolean).find(voiceAvailable) || 'elevenlabs';
   return {
     voiceProvider,
     // Blended casting: the engine for a character no blend can be made for (Fish Audio Drama 3).
