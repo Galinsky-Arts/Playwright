@@ -79,3 +79,18 @@ The **Licences** page lists who owns the music each generator makes and whether 
 4. On the Playwright service, set `KOKORO_URL` to the Space's address (`https://<user>-<space>.hf.space`) and `KOKORO_TOKEN` to the same value.
 
 A free Space sleeps after two days without use; the first request after that waits a minute or two while it wakes. Kokoro has no allowance, so the free pool gives it whatever parts the other providers cannot carry.
+
+## Casting from the ElevenLabs voice library
+
+With **ElevenLabs** as the voice provider, characters are cast from the ElevenLabs Voice Library (real, commercially licensed voices) instead of being designed from a description (`settings.castFrom: 'design'` turns this off). For each character the app:
+
+1. Searches the library by the character's sex, age band and accent label: `african american` for Black characters; `us southern` or `southern` for white Southern characters, never a voice described as Black; and so on.
+2. Ranks the voices by what their owners say about them. A Southern character needs a description that names a Deep South place or a drawl. Descriptions that soften the accent ("subtle Southern accent", "neutral") or name another region are rejected. Voices in `src/providers/casting_examples.json` you approved rank first; ones you rejected are never cast.
+3. Has the best few read one of the character's own lines on `eleven_v3`, with the line's direction as an emotion tag, and checks each reading. Pitch catches a man's voice for a woman, and the reverse. With a Gemini key, a listener also checks sex, age, accent and community.
+4. Casts the first voice that passes. A "second-tier" voice is cast only when the listener can confirm it: the right sex, age and accent label, but the owner doesn't name the region. Otherwise the character is designed and flagged.
+
+Casting then stops for review (`settings.reviewCast: false` skips this). The cast step lists any characters to check first, and recording starts once you approve.
+
+Set `HOUSE_ANNOUNCER_VOICE` to an ElevenLabs voice id to use one announcer for every production.
+
+The ElevenLabs key needs these permissions: Text to Speech, Speech to Speech, Sound Effects, Voice Generation, and Voices (Write).

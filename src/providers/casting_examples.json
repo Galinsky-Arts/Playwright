@@ -1,0 +1,19 @@
+{
+  "_about": "Your verdicts on ElevenLabs library voices, used by automatic casting (src/providers/elevenlibrary.js): 'good' voices rank first for similar roles, 'bad' ones are never cast. From the A Sunday Morning in the South auditions, 2026-12-04.",
+  "voices": {
+    "wkqe33083YLBV35we7yB": { "name": "River", "verdict": "good", "role": "Black Southern woman (Matilda; too young for Liza): exactly right for 1920s-30s Georgia/Alabama" },
+    "MHPwHxLx0nmGIb5Jnbly": { "name": "Empress", "verdict": "good", "role": "older Black Southern woman (Sue)" },
+    "bQxW1c7YCr6VQgQhw8KX": { "name": "LaSean Pickens", "verdict": "good", "role": "young Black Southern man (Tom)" },
+    "Bj9UqZbhQsanLzgalpEG": { "name": "Austin", "verdict": "good", "role": "white Southern police officer, about 46 (First Officer)" },
+    "uu0TEylQSZ9rJkwqrNpK": { "name": "Matthew", "verdict": "ok", "role": "white Southern man, about 34 (Second Officer): acceptable only" },
+    "gKryUNZzRDpaLbPZPsQp": { "name": "Jamicia", "verdict": "bad", "role": "drifts to a Caribbean accent on eleven_v3" },
+    "Z5JpFCNFIz8Nhe4KEikq": { "name": "Kelli LaShae", "verdict": "bad", "role": "rejected for older Black Southern women" },
+    "u0REnIJvUgcGQYW2Ux8K": { "name": "Ms. Harris", "verdict": "bad", "role": "rejected for older Black Southern women" },
+    "E819nNJEjUWvUHA3lfDl": { "name": "Blaire Rose", "verdict": "bad", "role": "rejected for older Black Southern women" },
+    "AIFDUhRnM6s61433WMNu": { "name": "Kiara", "verdict": "bad", "role": "rejected for older Black Southern women" },
+    "SuncTCrJZm2qz4WQc7a1": { "name": "Judith Josephine", "verdict": "bad", "role": "rejected for older Black Southern women" },
+    "WaZvG31xdUW4gMSPq7Ud": { "name": "Kim T.", "verdict": "bad", "role": "rejected for older Black Southern women" },
+    "7FroLDTDG92jPfUW6BlQ": { "name": "John Texas", "verdict": "bad", "role": "not chosen for the Southern officer" },
+    "Cb8NLd0sUB8jI4MW2f9M": { "name": "Jedediah", "verdict": "bad", "role": "did not work for the Second Officer" }
+  }
+}
