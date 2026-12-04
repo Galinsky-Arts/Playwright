@@ -19,6 +19,7 @@ import { save as saveBlob } from '../storage.js';
 import { searchAll, fetchText, fetchResearchSource, parseSourceList } from '../sources.js';
 import { listLogins, saveLogin, deleteLogin } from '../sitelogins.js';
 import { clipMenu } from '../clipmenu.js';
+import { copies } from '../copies.js';
 import { monitor } from '../monitor.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -29,6 +30,8 @@ export const api = express.Router();
 api.use(monitor);
 // The studio's right-click clip menu (src/clipmenu.js).
 api.use(clipMenu);
+// Copies of a production, one per casting method (src/copies.js).
+api.use(copies);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 40 * 1024 * 1024, files: 10 } });
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => {
   console.error(req.method, req.path, e);
@@ -543,6 +546,12 @@ api.get('/projects/:id/costs', wrap(async (req, res) => {
     one(`SELECT settings->>'budgetUsd' AS budget FROM projects WHERE id=$1`, [pid]),
   ]);
   res.json({ total: tot, budget: p?.budget ? Number(p.budget) : null, byProvider, byStep, byOperation: byOp, recent });
+}));
+
+// Free speech allowances: what each free provider allows, has used and has left.
+api.get('/free-tier', wrap(async (req, res) => {
+  const { status } = await import('../freetier.js');
+  res.json(await status());
 }));
 
 api.get('/costs', wrap(async (req, res) => {

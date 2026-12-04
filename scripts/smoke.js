@@ -13,6 +13,20 @@ async function check(name, fn) {
   catch (e) { results.push(`FAIL ${name}: ${e.message.slice(0, 400)}`); }
 }
 
+// Free voice providers: one short line each with its first English voice (about 13 characters of allowance).
+// Run only these with: node scripts/smoke.js --free
+{
+  const FV = await import('../src/providers/freevoices.js');
+  for (const p of Object.keys(FV.FREE_VOICE_PROVIDERS).filter(FV.hasKey)) {
+    await check(`free voice: ${p}`, async () => {
+      const vs = await FV.voices(p);
+      if (!vs.length) throw new Error('no English voices listed');
+      const r = await FV.speak(p, vs[0].id, { text: 'Good evening.', params: {} });
+      return `${vs.length} voices; "${vs[0].name}" spoke ${r.buffer.length} bytes`;
+    });
+  }
+  if (process.argv.includes('--free')) { console.log(results.join('\n')); process.exit(results.some((r) => r.startsWith('FAIL')) ? 1 : 0); }
+}
 await check('wikisource search', async () => { const r = await (await import('../src/sources.js')).searchWikisource('The Group Warren'); return r.slice(0, 3).map((x) => x.title).join(' | '); });
 await check('gutenberg mirrors: download #29224', async () => { const t = await fetchText({ origin: 'gutenberg', id: 29224 }); return `${t.length} chars; has "N----": ${t.includes('N----')}`; });
 await check('internet archive search', async () => { const r = await (await import('../src/sources.js')).searchArchive('The Group Mercy Otis Warren'); return `${r.length} results: ${r.slice(0, 2).map((x) => x.title).join(' | ')}`; });

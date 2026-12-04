@@ -98,6 +98,7 @@ function stepOptions(k, kind, m, d) {
     { key: 'coached_sts', label: 'Coached guide recordings + speech-to-speech (you upload a guide per line)' }], d.accentMethod || 'auto')}
     <label class="inline"><input type="checkbox" id="dialectReview"> Pause for a linguist's review of the specification</label>`);
   if (k === 'cast') return wrap(`<label class="inline">Voice generator</label>${sel('voiceProvider', m.voiceProviders, d.voiceProvider)}
+    <label class="inline" title="Used for a character when no blend can be made (too few fitting library voices left)">If a blend can't be made</label><select id="blendFallback" style="width:auto">${[['fish', 'Fish Audio Drama 3 — default'], ['chatterbox', 'Chatterbox'], ['dia', 'Dia'], ['orpheus', 'Orpheus']].map(([k2, l]) => `<option value="${k2}" ${k2 === (d.blendFallback || 'fish') ? 'selected' : ''}>${l}</option>`).join('')}</select>
     <label class="inline">Old-time radio sound in the voice</label><select id="radioVoice" style="width:auto"><option value="none" selected>None: clean voices — default</option><option value="announcer">Announcer only</option><option value="all">Every character</option></select>
     <label class="inline"><input type="checkbox" id="reuse" checked> Reuse voices already in the character bank</label>`);
   if (k === 'voicecheck') return wrap('<span class="tiny muted">Listener: Google Gemini (hears each voice sample)</span>');
@@ -225,7 +226,7 @@ async function renderHome() {
       const v = (id) => app.querySelector(`#${id}`);
       const email = v('email').value.trim(); localStorage.setItem('pw.email', email);
       const settings = {
-        voiceProvider: v('voiceProvider').value, intensity: v('intensity').value, llmProvider: v('llmProvider')?.value || d.llmProvider || 'anthropic',
+        voiceProvider: v('voiceProvider').value, blendFallback: v('blendFallback')?.value || 'fish', intensity: v('intensity').value, llmProvider: v('llmProvider')?.value || d.llmProvider || 'anthropic',
         musicProvider: v('musicProvider')?.value || d.musicProvider, musicFallback: v('musicFallback') ? v('musicFallback').value : (d.musicFallback || ''),
         music: v('music') ? v('music').checked : d.music, musicFromBrief: false,
         reuseBankVoices: v('reuse').checked, email,
@@ -619,7 +620,13 @@ async function renderCosts() {
     ${c.fishBalance != null ? `<p>Fish Audio API balance: <b>${usd(c.fishBalance)}</b></p>` : ''}
     <div class="grid2"><div><h3>By production</h3><table class="small" style="width:100%">${c.projects.map((p) => `<tr><td><a href="#/project/${p.id}">${esc(p.title)}</a></td><td class="muted">${p.budget ? `budget ${usd(Number(p.budget))}` : ''}</td><td style="text-align:right">${usd(p.usd)}</td></tr>`).join('')}
       ${c.unassigned ? `<tr><td class="muted">Voice library and other</td><td></td><td style="text-align:right">${usd(c.unassigned)}</td></tr>` : ''}</table></div>
-    <div><h3>By provider</h3><table class="small" style="width:100%">${c.byProvider.map((r) => `<tr><td>${esc(PROVIDER_NAMES[r.provider] || r.provider)}</td><td class="muted">${r.calls} calls</td><td style="text-align:right">${usd(r.usd)}</td></tr>`).join('')}</table></div></div></div>`;
+    <div><h3>By provider</h3><table class="small" style="width:100%">${c.byProvider.map((r) => `<tr><td>${esc(PROVIDER_NAMES[r.provider] || r.provider)}</td><td class="muted">${r.calls} calls</td><td style="text-align:right">${usd(r.usd)}</td></tr>`).join('')}</table></div></div></div>
+    <div class="card"><h2>Free voice allowances</h2>
+      <p class="small muted">Characters spoken with each free provider in its current allowance period (calendar month, or ever for one-time credits). Each is used only up to 90% of its allowance, so a free tier is never overrun. Providers without a key are skipped.</p>
+      <table class="small" style="width:100%"><tr class="muted"><td>Provider</td><td>Key</td><td style="text-align:right">Used</td><td style="text-align:right">Allowance</td><td style="text-align:right">Left</td></tr>
+      ${(await api('/free-tier')).map((f) => `<tr><td>${esc(f.label)}${f.verified ? '' : ' <span class="tiny muted">(not yet tested live)</span>'}</td><td class="muted">${f.hasKey ? 'set' : `needs ${esc(f.key)}`}</td>
+        <td style="text-align:right">${f.used.toLocaleString()}</td><td style="text-align:right">${f.limit == null ? 'unlimited' : `${f.limit.toLocaleString()} ${{ month: 'a month', day: 'a day', day_pt: 'a day', once: 'once' }[f.period] || ''}`}</td>
+        <td style="text-align:right">${f.exhaustedUntil ? `used up${f.period === 'once' ? '' : ` until ${new Date(f.exhaustedUntil).toLocaleString()}`}` : !f.hasKey ? '—' : f.remaining == null ? 'unlimited' : f.remaining.toLocaleString()}</td></tr>`).join('')}</table></div>`;
 }
 
 // ------------------------------------------------------------------ ChatGPT run log

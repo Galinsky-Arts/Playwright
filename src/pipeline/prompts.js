@@ -257,7 +257,19 @@ export function voiceDesignBrief({ name, work, prof, intensity, isNarrator, rese
     : `${acting}${spec ? '' : ` ${prof.dramatic_voice || intensityNote(intensity)}`}`;
   // The character's own voice and accent come first, so the limit never cuts them.
   const tone = radio ? (base.includes('1930s–1940s network radio') ? 'No reverb or background noise.' : `${RADIO_TONE} No reverb or background noise.`) : 'Dry, clean studio recording with no reverb or background noise.';
-  return `Character: ${name} in "${work}". ${who}${base.trim()} ${style} ${real}${base.includes('Accent:') || announcer ? '' : era}${tone}`.slice(0, 1990);
+  // The sex of the voice is stated first whenever it is known or the brief makes it plain:
+  // a narrator brief that said only "an articulate mature reader" gave Mercy Otis Warren a man's voice.
+  const sex = voiceSex(prof.gender, base);
+  const sexLine = sex && !new RegExp(`\\b${sex === 'female' ? '(woman|female|lady|girl)' : '(man|male|gentleman|boy)'}\\b`, 'i').test(base.slice(0, 160)) ? `A ${sex === 'female' ? "woman's" : "man's"} voice. ` : '';
+  return `Character: ${name} in "${work}". ${sexLine}${who}${base.trim()} ${style} ${real}${base.includes('Accent:') || announcer ? '' : era}${tone}`.slice(0, 1990);
+}
+
+// "female", "male" or '' from a character's recorded sex, else from a brief that names only one.
+export function voiceSex(gender, text = '') {
+  if (/^(f|female|woman|girl)$/i.test(String(gender || '').trim())) return 'female';
+  if (/^(m|male|man|boy)$/i.test(String(gender || '').trim())) return 'male';
+  const f = /\b(woman|female|lady|girl|she|her)\b/i.test(text); const m = /\b(man|male|gentleman|boy|he|his)\b/i.test(text);
+  return f && !m ? 'female' : m && !f ? 'male' : '';
 }
 
 export function previewLine(name, research, p) {
