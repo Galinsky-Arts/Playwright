@@ -57,6 +57,7 @@ async function route() {
     if (page === 'costs') return await renderCosts();
     if (page === 'chatgpt' || page === 'monitor') return await renderChatGPT();
     if (page === 'logins') return await renderLogins();
+    if (page === 'hires') return await renderHires();
     return await renderHome();
   } catch (e) { app.innerHTML = `<div class="card error">${esc(e.message)}</div>`; }
 }
@@ -884,6 +885,49 @@ async function renderLogins() {
       : `<span class="error">${esc(r.error)}</span>${r.needsLogin ? ` <a href="#" id="fill">Add a login for ${esc(r.needsLogin)}</a>` : ''}`;
     const f = app.querySelector('#fill'); if (f) f.onclick = (ev) => { ev.preventDefault(); v('lh').value = r.needsLogin; v('lp').focus(); };
   });
+}
+
+// ------------------------------------------------------------------ voice actors
+async function renderHires() {
+  const d = await api('/hires');
+  const st = { draft: 'Draft', posted: 'Posted, taking bids', awarded: 'Awarded, waiting for the recording', delivered: 'Recording received', voiced: 'Voice built: listen, then pay', paid: 'Paid', cancelled: 'Cancelled' };
+  const bidRow = (h, b) => `<div class="row small"><div class="grow"><b>${esc(b.display_name || b.username)}</b> ${b.country ? `· ${esc(b.country)}` : ''} · ${esc(b.amount)} ${esc(h.currency)} · ${b.rating != null ? `rating ${Number(b.rating).toFixed(1)} (${esc(b.reviews)})` : 'new'}
+      ${b.accepts_licence ? '<span class="ok">accepts the licence</span>' : '<span class="error">has not accepted the licence</span>'}<div class="muted">${esc(b.description).slice(0, 400)}</div></div>
+      ${h.status === 'posted' && b.accepts_licence ? `<button class="sm" data-award="${h.id}" data-bid="${b.id}" data-who="${esc(b.display_name || b.username)}" data-amt="${esc(b.amount)} ${esc(h.currency)}">Hire</button>` : ''}</div>`;
+  app.innerHTML = `<div class="card"><h1>Voice actors</h1>
+    <p class="small muted">When casting finds no library voice that fits a character, a job for a real voice actor is drafted here. The actor reads a three-minute script in their own voice and accent and, by bidding, grants a licence for unlimited AI use of their voice (credited by full name or not at all). Their recording becomes a voice in your library, for this character and later blends. Posting is free; hiring and paying only happen when you press the button.</p>
+    <p class="small">${d.connected ? `Freelancer.com is connected${d.sandbox ? ' (sandbox: nothing is real)' : ''}. ${d.autoPost ? 'New drafts are posted automatically.' : 'Drafts wait for you to post them.'}` : '<span class="error">Freelancer.com is not connected.</span> Set FREELANCER_TOKEN on the server (an access token from Freelancer: Settings, then Developer/API).'}</p>
+    <details><summary>New job by hand</summary>
+      <div class="grid2"><div><label>Who the voice is (e.g. Black woman from rural Georgia)</label><input id="hr"></div>
+        <div><label>Sex</label><select id="hs"><option value="female">woman</option><option value="male">man</option></select></div>
+        <div><label>Age</label><input id="ha" type="number" min="18" max="95"></div><div><label>Accent</label><input id="hc" placeholder="Deep South, Georgia"></div>
+        <div><label>Budget from (USD)</label><input id="hmin" type="number" value="40"></div><div><label>to</label><input id="hmax" type="number" value="120"></div></div>
+      <label>Script (about 400 words)</label><textarea id="ht"></textarea><button class="primary" id="hnew" style="margin-top:8px">Draft job</button></details></div>
+    ${d.hires.map((h) => `<div class="card"><div class="row"><h2 class="grow">${esc(h.role)}</h2><span class="small muted">${esc(st[h.status] || h.status)}</span></div>
+      <p class="small muted">${esc(h.title)} · budget ${esc(h.budget_min)}–${esc(h.budget_max)} ${esc(h.currency)}${h.url ? ` · <a href="${esc(h.url)}" target="_blank" rel="noopener">on Freelancer</a>` : ''}${h.actor_name ? ` · actor: <b>${esc(h.actor_name)}</b>` : ''}</p>
+      <details><summary class="small">Job text and licence</summary><pre style="white-space:pre-wrap" class="small">${esc(h.description)}</pre></details>
+      ${(h.bids || []).length ? `<h3>Bids</h3><div class="list">${h.bids.map((b) => bidRow(h, b)).join('')}</div>` : h.status === 'posted' ? '<p class="small muted">No bids yet.</p>' : ''}
+      ${h.status === 'awarded' || h.status === 'delivered' ? `<div class="row small"><input id="an${h.id}" placeholder="Actor's full legal name" class="grow"><input type="file" id="af${h.id}" accept="audio/*" multiple><button class="sm" data-deliver="${h.id}">Build voice from recording</button></div>` : ''}
+      <div class="row" style="margin-top:8px">
+        ${h.status === 'draft' ? `<button class="sm primary" data-post="${h.id}" ${d.connected ? '' : 'disabled'}>Post on Freelancer</button>` : ''}
+        ${['posted', 'awarded'].includes(h.status) ? `<button class="sm" data-refresh="${h.id}">Check bids and messages</button>` : ''}
+        ${h.status === 'voiced' && h.milestone_id ? `<button class="sm primary" data-pay="${h.id}">Pay the actor</button>` : ''}
+        ${h.voice_id ? `<a class="small" href="#/voices">Voice in the library</a>` : ''}
+        ${['draft', 'posted'].includes(h.status) ? `<button class="sm" data-cancel="${h.id}">Cancel</button>` : ''}</div>
+      ${(h.log || []).length ? `<ul class="small muted">${h.log.slice(-6).map((l) => `<li>${esc(l.text)}</li>`).join('')}</ul>` : ''}</div>`).join('')}`;
+  const v = (x) => app.querySelector(`#${x}`);
+  v('hnew').onclick = (e) => act(e.target, async () => { await api('/hires', { body: { role: v('hr').value, sex: v('hs').value, age: v('ha').value, accent: v('hc').value, script: v('ht').value, budget_min: v('hmin').value, budget_max: v('hmax').value } }); route(); }, 'Job drafted');
+  const on = (attr, fn) => app.querySelectorAll(`[data-${attr}]`).forEach((b) => (b.onclick = () => fn(b)));
+  on('post', (b) => act(b, async () => { await api(`/hires/${b.dataset.post}/post`, { body: {} }); route(); }, 'Posted'));
+  on('refresh', (b) => act(b, async () => { await api(`/hires/${b.dataset.refresh}/refresh`, { body: {} }); route(); }));
+  on('cancel', (b) => confirm('Cancel this job?') && act(b, async () => { await api(`/hires/${b.dataset.cancel}/cancel`, { body: {} }); route(); }));
+  on('award', (b) => confirm(`Hire ${b.dataset.who} for ${b.dataset.amt}? This awards the job and funds a milestone for that amount from your Freelancer account.`) && act(b, async () => { await api(`/hires/${b.dataset.award}/award`, { body: { bid_id: b.dataset.bid } }); route(); }, 'Hired'));
+  on('pay', (b) => confirm('Release the payment to the actor? Do this after you have listened to the voice.') && act(b, async () => { await api(`/hires/${b.dataset.pay}/pay`, { body: {} }); route(); }, 'Paid'));
+  on('deliver', (b) => act(b, async () => {
+    const hid = b.dataset.deliver, fd = new FormData();
+    fd.append('actor_name', v(`an${hid}`).value); [...v(`af${hid}`).files].forEach((f) => fd.append('files', f));
+    await api(`/hires/${hid}/deliver`, { body: fd }); route();
+  }, 'Voice built'));
 }
 
 // ------------------------------------------------------------------ docudrama steps
