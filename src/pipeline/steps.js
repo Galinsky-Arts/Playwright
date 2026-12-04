@@ -346,6 +346,11 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
   const work = `${project.plan.brief?.title || project.title}${project.settings?.castSet ? ` (${project.settings.castSet} cast)` : ''}`;
   const s = project.settings;
   const research = project.research || {};
+  // Casting from the ElevenLabs voice library stops for your review by default: one line per
+  // character on a cast sheet, a few minutes to listen, then recording runs (settings.reviewCast: false skips it).
+  const fromLibrary = libraryCasting(s);
+  if (fromLibrary && s.reviewCast !== false) await q(`UPDATE steps SET mode='manual' WHERE project_id=$1 AND key='cast'`, [project.id]);
+  const flags = [];
   const speakers = await many(`SELECT params->>'character_name' AS name, count(*)::int AS n FROM clips
                                WHERE project_id=$1 AND track='voice' GROUP BY 1 ORDER BY 2 DESC`, [project.id]);
   const profiles = new Map((research.characters || []).map((c) => [c.name.toLowerCase(), c]));
@@ -409,18 +414,28 @@ STEP_DEFS.cast.run = async ({ project, progress, log }) => {
     await q(`UPDATE characters SET voice_brief=$2, description=COALESCE(NULLIF($3, ''), description),
                performance = COALESCE(performance, '{}'::jsonb) || jsonb_build_object('accent_tag', $4::text), updated_at=now() WHERE id=$1`,
       [ch.id, newBrief, prof.description || '', prof.accent_tag || accentFor(dialect, name)?.tag || '']);
-    await designCharacterVoice({ project, ch, name, prof: { ...prof, voice_brief: newBrief }, isNarrator, log, pool, progress: (m) => progress(i / speakers.length, m) });
+    await designCharacterVoice({ project, ch, name, prof: { ...prof, voice_brief: newBrief }, isNarrator, log, pool, flags, progress: (m) => progress(i / speakers.length, m) });
     designed++;
   }
-  return { message: `${speakers.length} roles: ${reused} voices reused from the bank, ${designed} newly designed` };
+  const flagged = flags.length ? ` Check these first: ${flags.join('; ')}.` : '';
+  return { message: `${speakers.length} roles: ${reused} voices reused from the bank, ${designed} newly ${fromLibrary ? 'cast' : 'designed'}.${flagged}` };
 };
 
 // Design one character's voice from its brief (with a three-minute reference reading)
 // and give it to the character. Used by casting and by the voice check's redesigns.
-async function designCharacterVoice({ project, ch, name, prof, isNarrator, log, progress, pool }) {
+async function designCharacterVoice({ project, ch, name, prof, isNarrator, log, progress, pool, flags = [] }) {
   const s = project.settings; const research = project.research || {};
   const work = project.plan.brief?.title || project.title;
   const brief = P.voiceDesignBrief({ name, work, prof, intensity: s.intensity, isNarrator, research: { ...research, radioVoice: s.radioVoice }, kind: project.kind });
+  // One house announcer for every production (an ElevenLabs voice id in HOUSE_ANNOUNCER_VOICE).
+  if (s.voiceProvider === 'elevenlabs' && isAnnouncer(name) && process.env.HOUSE_ANNOUNCER_VOICE) {
+    return saveVoice({ project, ch, name, work, brief, prof, d: { providerVoiceId: process.env.HOUSE_ANNOUNCER_VOICE, sample: null, sampleExt: 'mp3', stock: true }, provider: 'elevenlabs' });
+  }
+  if (libraryCasting(s) && !isAnnouncer(name)) {
+    await progress(`Auditioning library voices for ${name}`);
+    const d = await castFromVoiceLibrary({ project, ch, name, prof, brief, log, flags });
+    if (d) return saveVoice({ project, ch, name, work, brief, prof, d, provider: 'elevenlabs' });
+  }
   // Free voices are stock voices: no reference reading is needed, only a short sample.
   if (s.voiceProvider === 'free_pool') {
     await progress(`Choosing a free voice for ${name}`);
@@ -594,6 +609,47 @@ STEP_DEFS.master.run = async ({ project, progress }) => {
 STEP_DEFS.deliver.run = async ({ project }) => deliver(await reload(project.id));
 
 const fmt = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 3600) ? `${Math.floor(s / 3600)}h ` : ''}${Math.floor((s % 3600) / 60)}m ${s % 60}s`; };
+
+// Library casting: on for ElevenLabs productions unless settings.castFrom is 'design'.
+const libraryCasting = (s) => s.voiceProvider === 'elevenlabs' && s.castFrom !== 'design';
+
+// Cast one character from the ElevenLabs voice library (see providers/elevenlibrary.js).
+// Returns null when no voice passes, after noting why in flags; the caller then designs one.
+async function castFromVoiceLibrary({ project, ch, name, prof, brief, log, flags }) {
+  const lib = await import('../providers/elevenlibrary.js');
+  const { canListen } = await import('../providers/listen.js');
+  const sex = P.voiceSex(prof.gender, `${prof.voice_brief || ''} ${brief}`.slice(0, 400)) || null;
+  const age = lib.parseAge(prof.age, prof.voice_brief, brief);
+  const firstSentence = String(prof.voice_brief || '').split(/(?<=[.!?])\s/)[0];
+  const accentLine = (String(brief).match(/Accent[^:]*:([^\n]*)/) || [])[1] || '';
+  const accentText = `${prof.identity && !/not established/i.test(prof.identity) ? prof.identity : ''}. ${firstSentence}. ${accentLine}`;
+  // One of the character's own lines, with its direction as an emotion tag.
+  const l = await one(`SELECT text, direction FROM clips WHERE project_id=$1 AND track='voice' AND character_id=$2 AND length(text) BETWEEN 60 AND 280
+                       ORDER BY length(text) DESC LIMIT 1`, [project.id, ch.id])
+    || await one(`SELECT text, direction FROM clips WHERE project_id=$1 AND track='voice' AND character_id=$2 ORDER BY length(text) DESC LIMIT 1`, [project.id, ch.id]);
+  const line = l?.text ? `${l.direction ? `[${String(l.direction).replace(/[[\]]/g, '').slice(0, 80)}] ` : ''}${l.text.slice(0, 400)}` : P.previewLine(name, project.research || {}, project);
+  const taken = new Set((await many(`SELECT v.provider_voice_id FROM project_cast pc JOIN characters c ON c.id=pc.character_id JOIN voices v ON v.id=c.voice_id
+                                      WHERE pc.project_id=$1 AND v.provider='elevenlabs' AND c.id<>$2`, [project.id, ch.id])).map((r) => r.provider_voice_id));
+  const intended = [`Name: ${name}`, `Sex: ${sex || 'not stated'}`, `Age: ${age ?? 'not stated'}`, `Who: ${prof.identity || ''} ${prof.description || ''}`, `Voice and accent: ${prof.voice_brief || brief}`].join('\n');
+  try {
+    const { ranked } = await lib.candidates({ sex, age, accentText, exclude: taken });
+    // A second-tier voice (the library had none whose owner names the region) is cast only when
+    // a listener can confirm it; otherwise it is left for you.
+    const usable = canListen() ? ranked : ranked.filter((c) => c.tier === 'strict');
+    if (!usable.length) throw Object.assign(new Error(ranked.length ? 'only second-tier voices are left, and no listener (Gemini) is available to confirm one' : 'no library voice of the right sex, age and accent'), { noFit: true });
+    const keep = new Set(usable.map((c) => c.v.voice_id));
+    const d = await lib.castFromLibrary({ name, sex, age, accentText, intended, line, exclude: new Set([...taken, ...ranked.filter((c) => !keep.has(c.v.voice_id)).map((c) => c.v.voice_id)]), log });
+    const tier = usable.find((c) => c.v.voice_id === d.providerVoiceId)?.tier;
+    if (tier === 'second') flags.push(`${name} (second-tier library voice "${d.library.name}")`);
+    if (!d.library.heard) flags.push(`${name} (not listened to)`);
+    return d;
+  } catch (e) {
+    if (!e.noFit) throw e;
+    flags.push(`${name} (no library voice fit: designed instead)`);
+    await log(`${name}: ${e.message}. Designing a voice instead; check it on the cast sheet.`, 'warn');
+    return null;
+  }
+}
 
 // Voice design can be refused by a provider's content filter (a villain's description,
 // for example). Retry with a plain description of only the sound, then use a stock voice.
